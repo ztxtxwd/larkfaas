@@ -1050,7 +1050,7 @@ git tag v0.1.1
 git push origin v0.1.1
 ```
 
-推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：校验标签与两个包的版本一致，运行类型检查、测试和构建，然后通过 GitHub Actions OIDC 依次发布 `larkfaas` 和 `create-larkfaas` 到 npm，不需要配置 `NPM_TOKEN`。使用前需要在 npmjs.com 两个包的 Settings → Trusted publishing 中配置 GitHub Actions trusted publisher（仓库 `ztxtxwd/larkfaas`、workflow 文件 `release.yml`、允许 `npm publish`）。
+推送 `v*` 标签会触发 [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：校验标签与两个包的版本一致，运行类型检查、测试和构建，然后通过 GitHub Actions OIDC 依次发布 `larkfaas` 和 `create-larkfaas` 到 npm，不需要配置 `NPM_TOKEN`。使用前需要在 npmjs.com 两个包的 Settings → Trusted publishing 中配置 GitHub Actions trusted publisher（仓库 `ztxtxwd/larkfaas`、workflow 文件 `publish.yml`、允许 `npm publish`）。
 
 ---
 
