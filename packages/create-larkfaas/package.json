@@ -1,0 +1,27 @@
+{
+  "name": "create-larkfaas",
+  "version": "0.1.0",
+  "description": "larkfaas 脚手架：快速创建一个依赖 larkfaas 的飞书机器人 / 飞书网页应用工程",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ztxtxwd/larkfaas.git",
+    "directory": "packages/create-larkfaas"
+  },
+  "homepage": "https://github.com/ztxtxwd/larkfaas/tree/main/packages/create-larkfaas#readme",
+  "bugs": {
+    "url": "https://github.com/ztxtxwd/larkfaas/issues"
+  },
+  "type": "module",
+  "bin": {
+    "create-larkfaas": "./bin/create-larkfaas.js"
+  },
+  "files": [
+    "bin",
+    "templates",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

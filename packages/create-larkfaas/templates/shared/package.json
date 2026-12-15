@@ -1,0 +1,24 @@
+{
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "基于 larkfaas 的飞书机器人 / 飞书网页应用",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
+    "start": "node --env-file-if-exists=.env dist/server.cjs",
+    "build": "larkfaas build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "larkfaas": "{{larkfaasSpec}}"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

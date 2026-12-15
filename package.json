@@ -1,0 +1,70 @@
+{
+  "name": "larkfaas",
+  "version": "0.1.0",
+  "private": false,
+  "description": "飞书机器人 + 飞书网页应用框架：Node 20 (CJS) + @earendil-works/pi-agent-core + Hono",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ztxtxwd/larkfaas.git"
+  },
+  "homepage": "https://github.com/ztxtxwd/larkfaas#readme",
+  "bugs": {
+    "url": "https://github.com/ztxtxwd/larkfaas/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "larkfaas": "./dist/cli.js"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/cli.js",
+    "dist/*.d.ts",
+    "dist/**/*.d.ts",
+    ".env.example",
+    "assets",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "node scripts/build-package.mjs",
+    "build:app": "node scripts/build.mjs",
+    "prepack": "node scripts/build-package.mjs",
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
+    "start": "node --env-file-if-exists=.env dist/server.cjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.9.1",
+    "@earendil-works/pi-ai": "1.9.1",
+    "esbuild": "0.28.2",
+    "hono": "4.13.24"
+  },
+  "devDependencies": {
+    "@hono/node-server": "1.19.19",
+    "@jsquash/jpeg": "1.6.0",
+    "@jsquash/png": "3.1.1",
+    "@larkflare/d1": "^0.1.1",
+    "@larkflare/db": "^0.4.2",
+    "@types/node": "20.19.43",
+    "@types/pngjs": "6.0.5",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

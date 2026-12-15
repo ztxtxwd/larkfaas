@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.build-deps/
+.env
+.env.local
+*.log
+.DS_Store
+# 独立示例工程（各自维护 package.json / 构建脚本，依赖本仓库的 larkfaas）
+examples/chatbot/
+examples/imagebot/

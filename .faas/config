@@ -1,0 +1,10 @@
+version: v1alpha1
+functions:
+    # 首次创建函数后，把 fdId 补上；
+    # tenant / name / application 换成你的真实值。
+    # fdId: lfc-xxxxxxxx
+    - name: larkfaas
+      application: larkfaas
+      tenant: YOUR_TENANT
+      spec:
+        runtime: native-node.js.20.x
