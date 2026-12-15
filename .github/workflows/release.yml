@@ -20,10 +20,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -58,7 +58,7 @@ jobs:
         run: npm run build
 
       - name: Publish larkfaas
-        run: npm publish --access public --loglevel verbose
+        run: npm publish --access public
 
       - name: Publish create-larkfaas
-        run: npm publish ./packages/create-larkfaas --access public --loglevel verbose
+        run: npm publish ./packages/create-larkfaas --access public
