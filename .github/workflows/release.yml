@@ -58,7 +58,7 @@ jobs:
         run: npm run build
 
       - name: Publish larkfaas
-        run: npm publish --access public
+        run: npm publish --access public --loglevel verbose
 
       - name: Publish create-larkfaas
-        run: npm publish ./packages/create-larkfaas --access public
+        run: npm publish ./packages/create-larkfaas --access public --loglevel verbose
