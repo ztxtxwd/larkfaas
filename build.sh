@@ -13,13 +13,11 @@ rm -rf "$DEPS_DIR" && mkdir -p "$DEPS_DIR"
 echo '{"private":true}' > "$DEPS_DIR/package.json"
 (
   cd "$DEPS_DIR"
-  # pi-* 的 engines 写的是 Node >=22（实际运行期用到的 API Node 20 都有）。
-  # 平台若是 npm 的 engine-strict 模式，这里显式关掉，避免安装被拒绝。
-  npm install --no-package-lock --no-audit --no-fund --engine-strict=false \
-    @earendil-works/pi-agent-core@1.9.1 \
-    @earendil-works/pi-ai@1.9.1 \
-    hono@4.13.24 \
-    @hono/node-server@1.19.19 \
+  npm install --no-package-lock --no-audit --no-fund \
+    @earendil-works/pi-agent-core@1.10.0 \
+    @earendil-works/pi-ai@1.10.0 \
+    hono@5.0.4 \
+    @hono/node-server@2.1.13 \
     @jsquash/jpeg@1.6.0 \
     @jsquash/png@3.1.1 \
     jpeg-js@0.4.4 \

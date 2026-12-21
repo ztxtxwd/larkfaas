@@ -12,40 +12,6 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
 
-// 依赖里可能用到 Node 22 才有的小工具；补一层无副作用的 shim，
-// 保证在 Node 20.19 上也能跑。
-const NODE20_SHIMS = `
-if (typeof Promise.withResolvers !== 'function') {
-  Promise.withResolvers = function () {
-    var resolve, reject;
-    var promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
-    return { promise: promise, resolve: resolve, reject: reject };
-  };
-}
-if (typeof Array.prototype.toSorted !== 'function') {
-  Object.defineProperty(Array.prototype, 'toSorted', {
-    configurable: true, writable: true,
-    value: function (compareFn) { return this.slice().sort(compareFn); }
-  });
-}
-if (typeof Array.prototype.toReversed !== 'function') {
-  Object.defineProperty(Array.prototype, 'toReversed', {
-    configurable: true, writable: true,
-    value: function () { return this.slice().reverse(); }
-  });
-}
-if (typeof Object.groupBy !== 'function') {
-  Object.groupBy = function (items, keyFn) {
-    var out = Object.create(null);
-    for (var item of items) {
-      var key = keyFn(item);
-      (out[key] || (out[key] = [])).push(item);
-    }
-    return out;
-  };
-}
-`;
-
 const USAGE = `larkfaas — 飞书机器人 / 网页应用框架
 
 用法：
@@ -53,7 +19,7 @@ const USAGE = `larkfaas — 飞书机器人 / 网页应用框架
 
 说明：
   build  把入口文件（默认 src/main.ts）连同 larkfaas 依赖打成 CJS 单文件，
-         默认输出 dist/server.cjs，供 Node 20 运行时直接执行。
+         默认输出 dist/server.cjs，供 Node 24 运行时直接执行。
 
 环境变量（可选，优先级低于命令行参数）：
   BUILD_ENTRY       入口文件，默认 src/main.ts
@@ -161,13 +127,12 @@ async function main(argv: string[]): Promise<void> {
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    target: 'node20',
+    target: 'node24',
     loader: { '.wasm': 'binary' },
     outfile,
     sourcemap: options.sourcemap,
     minify: options.minify,
     legalComments: 'none',
-    banner: { js: NODE20_SHIMS },
     logLevel: 'info',
     // pi-ai 只在没用到的 OAuth / Bedrock 懒加载模块里读 import.meta.url。
     logOverride: { 'empty-import-meta': 'silent' },

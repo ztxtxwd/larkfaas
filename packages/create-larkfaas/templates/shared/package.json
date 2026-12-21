@@ -5,7 +5,7 @@
   "type": "module",
   "description": "基于 larkfaas 的飞书机器人 / 飞书网页应用",
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/main.ts",
@@ -17,8 +17,8 @@
     "larkfaas": "{{larkfaasSpec}}"
   },
   "devDependencies": {
-    "@types/node": "20.19.43",
-    "tsx": "4.23.15",
-    "typescript": "5.9.3"
+    "@types/node": "24.19.5",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   }
 }

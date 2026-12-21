@@ -15,38 +15,6 @@ import { spawnSync } from 'node:child_process';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const srcDir = path.join(root, 'src');
 
-const NODE20_SHIMS = `
-if (typeof Promise.withResolvers !== 'function') {
-  Promise.withResolvers = function () {
-    var resolve, reject;
-    var promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
-    return { promise: promise, resolve: resolve, reject: reject };
-  };
-}
-if (typeof Array.prototype.toSorted !== 'function') {
-  Object.defineProperty(Array.prototype, 'toSorted', {
-    configurable: true, writable: true,
-    value: function (compareFn) { return this.slice().sort(compareFn); }
-  });
-}
-if (typeof Array.prototype.toReversed !== 'function') {
-  Object.defineProperty(Array.prototype, 'toReversed', {
-    configurable: true, writable: true,
-    value: function () { return this.slice().reverse(); }
-  });
-}
-if (typeof Object.groupBy !== 'function') {
-  Object.groupBy = function (items, keyFn) {
-    var out = Object.create(null);
-    for (var item of items) {
-      var key = keyFn(item);
-      (out[key] || (out[key] = [])).push(item);
-    }
-    return out;
-  };
-}
-`;
-
 const inlineWasmPlugin = {
   name: 'inline-wasm-bytes',
   setup(b) {
@@ -91,13 +59,12 @@ await build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node20',
+  target: 'node24',
   plugins: [inlineWasmPlugin],
   loader: { '.wasm': 'binary' },
   outfile: path.join(root, 'dist/index.js'),
   sourcemap: false,
   legalComments: 'none',
-  banner: { js: NODE20_SHIMS },
   logLevel: 'info',
   logOverride: { 'empty-import-meta': 'silent' },
 });
@@ -109,7 +76,7 @@ await build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node20',
+  target: 'node24',
   external: ['esbuild'],
   outfile: path.join(root, 'dist/cli.js'),
   sourcemap: false,

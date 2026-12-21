@@ -2,7 +2,7 @@
 
 # larkfaas
 
-飞书机器人与飞书网页应用框架（npm 包 `larkfaas` + 脚手架 `create-larkfaas`）：**Node 20 / CJS + [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + Hono**。
+飞书机器人与飞书网页应用框架（npm 包 `larkfaas` + 脚手架 `create-larkfaas`）：**Node 24 / CJS + [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + Hono**。
 
 同一个常驻进程、同一个飞书应用、同一个域名，同时提供两种接入方式：
 
@@ -22,7 +22,7 @@
 - 收到消息立即加 `THINKING`（思考中）表情，agent 结束后移除；失败/停止时再加对应状态表情，成功时不再自动加完成表情（由模型按需判断）；
 - 以尽量经济的 token 方式把飞书消息交给模型：紧凑文本、卡片摘要、按需看历史/图片/文件、上下文裁剪。
 
-> 目标运行环境是常驻 Node 20 进程：部署平台执行 `build.sh` 构建，执行 `run.sh` 启动一个监听 `0.0.0.0:3227` 的常驻进程。这个进程同时承载机器人 webhook 和网页应用的 HTTP 服务；因为生产实例数固定为 1，机器人会话与网页登录会话都直接放内存，没有分布式协调。
+> 目标运行环境是常驻 Node 24 进程：部署平台执行 `build.sh` 构建，执行 `run.sh` 启动一个监听 `0.0.0.0:3227` 的常驻进程。这个进程同时承载机器人 webhook 和网页应用的 HTTP 服务；因为生产实例数固定为 1，机器人会话与网页登录会话都直接放内存，没有分布式协调。
 
 ---
 
@@ -220,7 +220,7 @@ NODE_ENV=production node dist/server.cjs
 npm run build:app      # src/main.ts -> dist/server.cjs
 ```
 
-`@earendil-works/pi-*` 是 ESM-only，`engines` 标注 Node >=22，但运行期用到的 API 在 Node 20.19 上都可用。因此构建时用 esbuild 把整个依赖树（含 `larkfaas` 包内联的 WASM）打成 **CJS 单文件**，并在 banner 里补了少量 Node 22 才有、但依赖可能用到的小工具（`Promise.withResolvers`、`toSorted` 等）。模板已在 Node 20.19.5 上跑通完整链路。
+`@earendil-works/pi-*` 是 ESM-only，因此构建时用 esbuild 把整个依赖树（含 `larkfaas` 包内联的 WASM）打成 **CJS 单文件**。模板已在 Node 24 上跑通完整链路。
 
 > 仓库源码以 ESM 方式开发（`package.json` 的 `"type": "module"`，方便 `tsx` 直接跑 TypeScript），但部署产物是 `dist/server.cjs`，由 Node 按 CJS 加载。
 >
@@ -327,7 +327,7 @@ npm create larkfaas@latest my-bot -- --larkfaas file:/path/to/larkfaas
 
 关键设计：
 
-- **Hono 路由**：HTTP 路由由 Hono 4（`hono@4`）接管，Node 层只负责监听和关闭。同一个 Hono 应用同时提供机器人 webhook 和网页应用页面/API；Hono 5 的 `engines` 要求 Node >=22.12，而运行环境是 Node 20，所以固定使用 Hono 4；webhook 仍把原始 body 交给验签/解密逻辑。
+- **Hono 路由**：HTTP 路由由 Hono 5（`hono@5`）接管，Node 层只负责监听和关闭。同一个 Hono 应用同时提供机器人 webhook 和网页应用页面/API；webhook 仍把原始 body 交给验签/解密逻辑。
 - **机器人 + 网页应用同进程**：机器人 webhook 与 `/`、`/auth/feishu/*`、`/api/auth/*` 共享端口、域名和飞书应用配置；网页登录会话和机器人会话一样存放在进程内存中，因此同样要求单实例部署。
 - **先 ACK 再处理**：飞书要求 3 秒内响应，超时会重试。HTTP 层验签去重后立即返回 `{"code":0}`，后续下载图片、查历史、调模型都在常驻进程里异步完成。
 - **过期的补推直接丢弃**：飞书的重试间隔是 15s / 5min / 1h / 6h，进程重启后内存去重记录也会丢失。handler 会用消息的 `create_time` 判断年龄，超过 `LARK_INBOUND_MAX_AGE_SEC`（默认 60 秒）的入站消息不处理、不下载、不加表情——用户发消息时默认机器人当时就能看到，几分钟后才回复反而更奇怪。
@@ -1060,7 +1060,7 @@ runLarkBot({
 
 部署步骤：
 
-1. 选择 Node 20.19+ 运行环境，在环境变量里配置 `.env.example` 中的必填项和密钥（不要提交 `.env`）。
+1. 选择 Node 24 运行环境，在环境变量里配置 `.env.example` 中的必填项和密钥（不要提交 `.env`）。
 2. 执行 `build.sh`（或 `npm run build`）构建，并用 `run.sh`（或 `node dist/server.cjs`）启动进程。
 3. 健康检查：`GET https://<域名>/healthz` 返回 `{"ok":true,...}`。
 4. 把飞书事件订阅地址指到 `https://<域名>/webhook`。
@@ -1098,7 +1098,7 @@ cd examples/imagebot && npm test && npm run demo
 - 独立示例工程 `examples/chatbot` 的 `npm run demo` 用 mock 飞书 + mock OpenAI SSE 跑通真实的「webhook → 解析 → agent → 模型 → 回复」链路，并逐条检查 17 种消息类型；
 - 独立示例工程 `examples/imagebot` 的 `npm test` 覆盖生图工具和提示词流程，`npm run demo` 跑通文生图/改图四条链路。
 
-模板开发时还跑过两条 Node 20.19.5 的端到端冒烟（本地 mock 飞书 + mock OpenAI SSE）：
+模板开发时还跑过两条 Node 24 的端到端冒烟（本地 mock 飞书 + mock OpenAI SSE）：
 
 - p2p 收到消息 → 首轮 LLM → 第二条消息 steer → 第二次 LLM → 发送回复 + 表情收尾；
 - 工具调用 `lark_send_message` / `lark_get_chat_history`、群聊话题 `reply_in_thread`、话题别名续聊。
@@ -1127,7 +1127,7 @@ git push origin v0.1.1
 - **ACK 后崩溃会丢事件**：为了满足飞书 3 秒响应，HTTP 层先返回 200 再异步处理；进程在 ACK 后、处理前崩溃时没有持久化队列可重放，需要用户重发或另做补偿。飞书随后按 15s / 5min / 1h / 6h 重试的事件，到达时会因消息年龄超过 `LARK_INBOUND_MAX_AGE_SEC` 被忽略——这是有意的：几分钟甚至几小时后再回复不符合用户预期。
 - **单实例**：不支持横向扩容；如未来要多实例，需要把会话/steering 状态外置或做 sticky routing。
 - **话题共享**：开启 `LARK_REPLY_IN_THREAD=true` 后，机器人从主群消息新建的话题会映射回该 chat 的会话，同一群里的多个话题共享上下文和 steering 队列；需要话题级隔离时保持默认 `false`，或把 `onThreadAlias` 改成不注册别名。
-- **Node 版本**：pi-ai 的运行时依赖（undici 7）要求 Node >=20.18.1；本模板在 Node 20.19.5 上验证通过。运行时请使用 20.19+。
+- **Node 版本**：pi-agent-core / pi-ai 要求 Node >=22.19，Hono 5 要求 Node >=22.12；本项目使用 Node 24（`engines` 要求 >=24.0.0）。
 - **HTTP 回调模式**：不支持飞书长连接（WebSocket）；部署环境需要能提供公网 HTTP 入口。
 - **话题发送**：飞书没有 `receive_id_type=thread_id`，`sendToThread` 会多一次“取话题最新消息”的 list 调用，再以 `reply_in_thread=true` 回复进去。
 - **流式编辑限制**：飞书单条消息最多编辑 20 次，模板默认预留余量（15 次）；超出后最终文本可能作为新消息补发。

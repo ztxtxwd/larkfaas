@@ -1,5 +1,3 @@
-import './utils/shims.js';
-
 export * from './app.js';
 export * from './config.js';
 export * from './lark/index.js';

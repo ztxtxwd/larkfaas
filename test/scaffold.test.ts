@@ -60,7 +60,7 @@ test('scaffold creates a basic project depending on larkfaas', async () => {
     assert.match(await readFile(path.join(projectDir, '.gitignore'), 'utf8'), /node_modules\//);
     const faas = await readFile(path.join(projectDir, '.faas/config'), 'utf8');
     assert.match(faas, /name: my-bot/);
-    assert.match(faas, /runtime: native-node\.js\.20\.x/);
+    assert.match(faas, /runtime: native-node\.js\.24\.x/);
     assert.match(await readFile(path.join(projectDir, '.env.example'), 'utf8'), /LARK_APP_ID=/);
 
     // README 等共享文件里的占位符都已被替换。

@@ -7,4 +7,4 @@ functions:
       application: larkfaas
       tenant: YOUR_TENANT
       spec:
-        runtime: native-node.js.20.x
+        runtime: native-node.js.24.x
