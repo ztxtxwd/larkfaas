@@ -65,6 +65,12 @@ export interface InboundTurn {
   images: ImageContent[];
   chatName?: string;
   senderName?: string;
+  /**
+   * 可选：覆盖本轮默认 user envelope 的完整文本（不再套 [飞书上下文] 模板）。
+   * 由 BotHandler 的 buildEnvelope 钩子或直接调用 submit 的调用方提供；
+   * 首次会话、需要注入 seed 历史时仍会前置 seed 文本。
+   */
+  envelope?: string;
   /** 收到消息时已添加的「思考中」表情；由本会话在 run 收尾时移除。 */
   ack?: AckReactionHandle;
 }
@@ -1224,13 +1230,13 @@ export class ConversationSession {
             }
           }
           this.setTurnTools([...turnTools, ...(turn.extraTools ?? [])]);
+          const turnEnvelope =
+            turn.kind === 'custom' ? turn.custom?.envelope : turn.feishu?.envelope;
           this.emitRunEvent({
             type: 'turn_start',
             turnId: turnCtx.turnId,
             prompt: this.rawTurnText(turn),
-            ...(turn.kind === 'custom' && turn.custom?.envelope
-              ? { envelope: turn.custom.envelope }
-              : {}),
+            ...(turnEnvelope ? { envelope: turnEnvelope } : {}),
           });
           if (this.options.onTurnStart) {
             try {
@@ -1864,6 +1870,7 @@ export class ConversationSession {
     }
     const feishu = turn.feishu;
     if (!feishu) return '';
+    if (feishu.envelope) return feishu.envelope;
     return buildUserEnvelope({
       message: feishu.message,
       parsed: { ...feishu.parsed, text: feishu.text },
@@ -1901,6 +1908,9 @@ export class ConversationSession {
     }
     const feishu = turn.feishu;
     if (!feishu) return '';
+    if (feishu.envelope) {
+      return seedText?.trim() ? `${seedText.trim()}\n\n${feishu.envelope}` : feishu.envelope;
+    }
     return buildUserEnvelope({
       message: feishu.message,
       parsed: { ...feishu.parsed, text: feishu.text },

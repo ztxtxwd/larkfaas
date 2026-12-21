@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { ImageContent } from '@earendil-works/pi-ai';
 import type { Config } from '../config.js';
 import type { SessionManager } from '../agent/manager.js';
+import { buildUserEnvelope } from '../agent/prompt.js';
 import type { AckReactionHandle, InboundTurn } from '../agent/session.js';
 import type { Lark } from '../lark/index.js';
 import type { LinkRef, LinkService } from '../links/index.js';
@@ -82,6 +83,37 @@ export type LarkEventHook = (
   context: SyncEventContext,
 ) => void | Promise<void>;
 
+/**
+ * 按轮自定义 user envelope 的上下文。
+ * 在语音转写、合并转发展开、图片/文件下载、链接预读与命令判断之后、
+ * 提交给会话之前调用。
+ */
+export interface EnvelopeContext {
+  message: LarkMessage;
+  /** 解析后的消息内容；其中 parsed.text 已替换为处理后的正文 text。 */
+  parsed: ParsedContent;
+  /** 已合并语音转写、合并转发、图片/文件本地路径和链接预览的正文。 */
+  text: string;
+  images: ImageContent[];
+  chatName?: string;
+  senderName?: string;
+  /** 该消息归属的会话 key。 */
+  sessionKey: string;
+  /** 会话当前是否正在运行（true 表示这条消息会作为插话 steer 提交）。 */
+  steering: boolean;
+  /** 默认飞书 user envelope（不含首次会话的 seed 历史）。 */
+  defaultEnvelope: string;
+}
+
+/**
+ * 按轮自定义 user envelope。
+ * 返回非空字符串时覆盖本轮默认 envelope；返回 undefined/void 时保持默认。
+ * 抛错时记录日志并回退默认 envelope，不影响消息继续处理。
+ */
+export type EnvelopeHook = (
+  context: EnvelopeContext,
+) => string | undefined | void | Promise<string | undefined | void>;
+
 export interface BotHandlerOptions {
   lark: Lark;
   config: Config;
@@ -104,6 +136,8 @@ export interface BotHandlerOptions {
   onEvent?: SyncEventHook;
   /** 其它飞书事件（im.chat.member.bot.added_v1 / p2p_chat_create 等）的异步钩子。 */
   onLarkEvent?: LarkEventHook;
+  /** 按轮自定义 user envelope：返回非空字符串时覆盖默认 envelope。 */
+  buildEnvelope?: EnvelopeHook;
 }
 
 /**
@@ -348,11 +382,35 @@ export class BotHandler {
 
       const sessionKey = this.options.sessions.resolveKey(message.chatId, message.threadId);
       const session = this.options.sessions.getOrCreate(sessionKey);
+      const steering = session.isRunning;
+      let envelopeText: string | undefined;
+      if (this.options.buildEnvelope) {
+        const parsedForEnvelope: ParsedContent = { ...parsed, text };
+        envelopeText = await this.buildEnvelope({
+          message,
+          parsed: parsedForEnvelope,
+          text,
+          images,
+          ...(chatName ? { chatName } : {}),
+          ...(senderName ? { senderName } : {}),
+          sessionKey,
+          steering,
+          defaultEnvelope: buildUserEnvelope({
+            message,
+            parsed: parsedForEnvelope,
+            ...(chatName ? { chatName } : {}),
+            ...(senderName ? { senderName } : {}),
+            steering,
+            timeZone: this.options.config.lark.timeZone,
+          }),
+        });
+      }
       const turn: InboundTurn = {
         message,
         parsed,
         text,
         images,
+        ...(envelopeText ? { envelope: envelopeText } : {}),
         ...(chatName ? { chatName } : {}),
         ...(senderName ? { senderName } : {}),
         ...(ack ? { ack } : {}),
@@ -364,19 +422,39 @@ export class BotHandler {
         messageId: message.messageId,
         msgType: message.msgType,
         session: sessionKey,
-        steering: session.isRunning,
+        steering,
         textChars: text.length,
         images: images.length,
         files: parsed.files.length,
         audios: parsed.attachments.filter((attachment) => attachment.type === 'audio').length,
         links: linkRefs.length + extraLinkRefs.length,
         linkPreviewChars: linkPreview.length,
+        customEnvelope: envelopeText !== undefined,
       });
       // submit 返回 false（会话已释放）时消息未被接管，ack 由当前 finally 清理。
       ackHandedOff = session.submit(turn);
     } finally {
       // 命令消息或处理中途出错：没有 agent run 会来收尾，这里立刻撤掉「思考中」。
       if (!ackHandedOff) await this.clearAckReaction(ack);
+    }
+  }
+
+  /**
+   * 调 buildEnvelope 钩子；未配置时返回 undefined（使用默认 envelope）。
+   * 钩子异常只记 warn 并回退默认 envelope，避免业务上下文注入失败丢消息。
+   */
+  private async buildEnvelope(context: EnvelopeContext): Promise<string | undefined> {
+    const hook = this.options.buildEnvelope;
+    if (!hook) return undefined;
+    try {
+      const built = await hook(context);
+      return typeof built === 'string' && built.trim() ? built : undefined;
+    } catch (error) {
+      this.logger.warn('buildEnvelope failed', {
+        messageId: context.message.messageId,
+        error: errorMessage(error),
+      });
+      return undefined;
     }
   }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InboundTurn } from '../src/agent/session.js';
 import type { SessionManager } from '../src/agent/manager.js';
-import { BotHandler } from '../src/bot/handler.js';
+import { BotHandler, type EnvelopeHook } from '../src/bot/handler.js';
 import { loadConfig } from '../src/config.js';
 import type { Lark } from '../src/lark/index.js';
 import type { LinkService } from '../src/links/index.js';
@@ -122,6 +122,7 @@ function setup(
     withTranscriber?: boolean;
     env?: NodeJS.ProcessEnv;
     links?: LinkService;
+    buildEnvelope?: EnvelopeHook;
   } = {},
 ) {
   const downloads: Array<{ messageId: string; fileKey: string; type: string }> = [];
@@ -220,6 +221,7 @@ function setup(
     } as unknown as FileFileStore,
     ...(transcriber ? { transcriber } : {}),
     ...(options.links ? { links: options.links } : {}),
+    ...(options.buildEnvelope ? { buildEnvelope: options.buildEnvelope } : {}),
     logger: silent,
     modelDisplay: 'test-model',
     botName: 'test-bot',
@@ -355,4 +357,55 @@ test('links in the message are previewed and appended to the turn text', async (
   assert.match(text, /网页《示例》 https:\/\/example\.com\/article/);
   assert.match(text, /摘要：链接内容预览/);
   assert.equal((text.match(/\[链接内容\]/g) ?? []).length, 1);
+});
+
+test('buildEnvelope receives the preprocessed turn and can customize the user envelope', async () => {
+  const seen: Array<{
+    text: string;
+    parsedText: string;
+    sessionKey: string;
+    steering: boolean;
+    defaultEnvelope: string;
+  }> = [];
+  const { handler, submitted } = setup({
+    buildEnvelope: async (context) => {
+      seen.push({
+        text: context.text,
+        parsedText: context.parsed.text,
+        sessionKey: context.sessionKey,
+        steering: context.steering,
+        defaultEnvelope: context.defaultEnvelope,
+      });
+      return `${context.defaultEnvelope}\n\n[JEV] 卡片底稿：v1`;
+    },
+  });
+  await handler.onEvent(audioEvent('om_audio_env'));
+
+  const expectedText = '[语音 5s file_key=file_audio，已转写] 请帮我总结会议要点';
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.text, expectedText);
+  assert.equal(seen[0]?.parsedText, expectedText);
+  assert.equal(seen[0]?.sessionKey, 'oc_test');
+  assert.equal(seen[0]?.steering, false);
+  assert.match(seen[0]?.defaultEnvelope ?? '', /\[飞书上下文\]/);
+  assert.match(seen[0]?.defaultEnvelope ?? '', /chat_id=oc_test/);
+  assert.match(seen[0]?.defaultEnvelope ?? '', /请帮我总结会议要点/);
+  assert.equal(submitted()?.text, expectedText);
+  assert.match(submitted()?.envelope ?? '', /\[JEV\] 卡片底稿：v1$/);
+});
+
+test('buildEnvelope returning undefined or failing keeps the default envelope', async () => {
+  const empty = setup({ buildEnvelope: () => undefined });
+  await empty.handler.onEvent(textEvent('om_env_default', '你好'));
+  assert.ok(empty.submitted());
+  assert.equal(empty.submitted()?.envelope, undefined);
+
+  const failing = setup({
+    buildEnvelope: () => {
+      throw new Error('boom');
+    },
+  });
+  await failing.handler.onEvent(textEvent('om_env_fail', '你好'));
+  assert.ok(failing.submitted());
+  assert.equal(failing.submitted()?.envelope, undefined);
 });

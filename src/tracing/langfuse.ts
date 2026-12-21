@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { LangfuseConfig } from '../config.js';
+import { LARKFAAS_VERSION } from '../version.js';
 import { errorMessage } from '../utils/async.js';
 import type { Logger } from '../utils/log.js';
 
@@ -95,7 +96,7 @@ type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<
 const SDK_NAME = 'larkfaas';
 /** Langfuse 只把 scope.name 以 langfuse-sdk 开头的 span 当作 SDK span 解析（usage/cost 等）。 */
 const LANGFUSE_SCOPE_NAME = 'langfuse-sdk-larkfaas';
-const SDK_VERSION = '0.1.3';
+const SDK_VERSION = LARKFAAS_VERSION;
 
 interface ObservationState {
   readonly spanId: string;

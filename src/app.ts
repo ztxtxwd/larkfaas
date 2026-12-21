@@ -35,6 +35,7 @@ import type { ReplySenderHooks } from './agent/reply.js';
 import {
   BotHandler,
   type CardActionHandler,
+  type EnvelopeHook,
   type LarkEventHook,
   type SyncEventHook,
 } from './bot/handler.js';
@@ -129,6 +130,8 @@ export interface StartLarkBotOptions {
   onEvent?: SyncEventHook;
   /** 其它飞书事件（进群欢迎、单聊创建等）。 */
   onLarkEvent?: LarkEventHook;
+  /** 按轮自定义 user envelope（在预处理完成后、提交会话前调用）。 */
+  buildEnvelope?: EnvelopeHook;
   /** 追加网页应用页面/API 或覆盖默认行为。 */
   configureWeb?: ConfigureWeb;
   /** 覆盖监听端口；默认 PORT。传 0 让系统分配（测试/示例常用）。 */
@@ -342,6 +345,7 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     ...(options.onCardAction ? { onCardAction: options.onCardAction } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     ...(options.onLarkEvent ? { onLarkEvent: options.onLarkEvent } : {}),
+    ...(options.buildEnvelope ? { buildEnvelope: options.buildEnvelope } : {}),
   });
 
   const verifier = new LarkEventVerifier({

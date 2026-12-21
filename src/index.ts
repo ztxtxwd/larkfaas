@@ -1,5 +1,6 @@
 export * from './app.js';
 export * from './config.js';
+export * from './version.js';
 export * from './lark/index.js';
 export * from './links/index.js';
 export * from './oauth/index.js';

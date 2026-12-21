@@ -919,6 +919,25 @@ runLarkBot({
 });
 ```
 
+### 按轮自定义 user envelope（`buildEnvelope`）
+
+`startLarkBot` / `BotHandler` 的 `buildEnvelope` 钩子在语音转写、合并转发展开、图片/文件下载与预览、分享名片补名、链接预读和命令判断全部完成后，提交给会话之前调用。它拿到处理后的 `text`、`images`、`parsed`、`chatName`、`senderName`、`sessionKey`、`steering` 和默认 `defaultEnvelope`；返回非空字符串时覆盖本轮 user envelope，返回 `undefined` 时沿用默认值。这样业务机器人可以继续走 `BotHandler` 的标准入站链路（STT、链接预读、文件预览、硬编码命令），只在 envelope 里注入自己的上下文（如 JEV、游标、卡片底稿）：
+
+```ts
+runLarkBot({
+  buildEnvelope: ({ defaultEnvelope, text, sessionKey }) => [
+    defaultEnvelope,
+    '',
+    '[业务上下文]',
+    `会话：${sessionKey}`,
+    `卡片底稿：${loadCardDraft(sessionKey)}`,
+  ].join('\n'),
+});
+```
+
+- 钩子异常会记 `warn` 日志并回退默认 envelope，不丢消息；首次会话需要注入最近历史（`seedContext` / `LARK_SEED_HISTORY_LIMIT`）时，seed 文本仍会前置到自定义 envelope 之前。
+- 直接调用 `ConversationSession.submit(turn)` 时，`InboundTurn.envelope` 也可以直接传自定义 envelope 文本；`runCustom({ envelope })` 的既有行为不变。
+
 ### 模型档案、注入与按需保活
 
 - 直接注入模型：`startLarkBot({ model: { models, model }, createModel(config, logger, env) })`，跳过 `PI_*` 解析。

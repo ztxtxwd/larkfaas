@@ -8,6 +8,7 @@ import {
   serializeToolResult,
   toLangfuseUsage,
 } from '../src/tracing/langfuse.js';
+import { LARKFAAS_VERSION } from '../src/version.js';
 import { Logger } from '../src/utils/log.js';
 
 const silent = new Logger('error');
@@ -140,7 +141,7 @@ test('exports trace, generation and tool span as OTLP JSON', async () => {
 
   const scope = resource.scopeSpans[0]?.scope;
   assert.equal(scope?.name, 'langfuse-sdk-larkfaas');
-  assert.equal(scope?.version, '0.1.3');
+  assert.equal(scope?.version, LARKFAAS_VERSION);
 
   const spans = resource.scopeSpans[0]?.spans ?? [];
   assert.equal(spans.length, 3);

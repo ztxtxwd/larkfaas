@@ -94,6 +94,7 @@ function setup(
   } = {},
 ) {
   const events: string[] = [];
+  const requests: Array<Array<{ role: string; content: unknown }>> = [];
   const lark = {
     appId: 'cli_test',
     im: {
@@ -140,10 +141,15 @@ function setup(
     reasoning: false,
   } as unknown as Model<Api>;
   const models = {
-    streamSimple: () =>
-      replyStream(options.reply ?? '好的', {
+    streamSimple: (
+      _model: Model<Api>,
+      context: { messages: Array<{ role: string; content: unknown }> },
+    ) => {
+      requests.push(context.messages);
+      return replyStream(options.reply ?? '好的', {
         ...(options.stopReason ? { stopReason: options.stopReason } : {}),
-      }),
+      });
+    },
   } as unknown as Models;
 
   const session = new ConversationSession({
@@ -160,7 +166,7 @@ function setup(
     resolveNames: async () => new Map(),
   } as never);
 
-  return { session, events };
+  return { session, events, requests };
 }
 
 function turn(messageId: string) {
@@ -173,6 +179,24 @@ function turn(messageId: string) {
     ack: ackFor(messageId),
   };
 }
+
+test('feishu turn custom envelope is used for prompt and steering', async () => {
+  const { session, requests } = setup();
+  session.submit({ ...turn('om_env_1'), envelope: 'CUSTOM ENVELOPE 1' });
+  session.submit({ ...turn('om_env_2'), envelope: 'CUSTOM ENVELOPE 2' });
+  await session.waitForIdle();
+
+  const userTexts = requests.flatMap((messages) =>
+    messages
+      .filter((message) => message.role === 'user')
+      .map((message) =>
+        Array.isArray(message.content)
+          ? (message.content[0] as { text?: string } | undefined)?.text
+          : message.content,
+      ),
+  );
+  assert.deepEqual(userTexts, ['CUSTOM ENVELOPE 1', 'CUSTOM ENVELOPE 2']);
+});
 
 test('agent run clears thinking reactions from every message it processed', async () => {
   const { session, events } = setup();
