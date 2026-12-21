@@ -8,14 +8,46 @@ import { Logger } from './utils/log.js';
 import { Lark } from './lark/index.js';
 import { LarkEventVerifier } from './lark/events.js';
 import { LinkService } from './links/index.js';
-import { createAgentModel } from './agent/model.js';
-import { SessionManager } from './agent/manager.js';
-import type { SessionToolsFactory } from './agent/session.js';
-import { BotHandler } from './bot/handler.js';
-import { createAppServer, type AppServer, type ConfigureWeb } from './http/server.js';
+import {
+  createAgentModel,
+  type InjectedModel,
+  type ResolvedModel,
+} from './agent/model.js';
+import {
+  SessionManager,
+  type AgentOptionsOption,
+  type SessionOverrides,
+} from './agent/manager.js';
+import type {
+  DeliveryHandler,
+  LarkToolsOption,
+  ReplyMode,
+  ReplySenderFactory,
+  RetryOptions,
+  SeedContextProvider,
+  SessionToolsFactory,
+  SystemPromptInput,
+  TraceDefaultsProvider,
+  TurnToolsFactory,
+} from './agent/session.js';
+import { FileSessionStore, type SessionStore } from './agent/store.js';
+import type { ReplySenderHooks } from './agent/reply.js';
+import {
+  BotHandler,
+  type CardActionHandler,
+  type LarkEventHook,
+  type SyncEventHook,
+} from './bot/handler.js';
+import {
+  createAppServer,
+  type AppServer,
+  type ConfigureWeb,
+  type WebServerOptions,
+} from './http/server.js';
 import { LarkflareTokenStore, UserOAuthService } from './oauth/index.js';
 import { LangfuseTracer } from './tracing/langfuse.js';
 import { errorMessage } from './utils/async.js';
+import { Keepalive } from './utils/keepalive.js';
 
 /**
  * 应用装配层：把 env → 飞书客户端 → 模型 → 会话 → HTTP 服务的接线收在一处。
@@ -33,6 +65,12 @@ export type ExtraToolsOption =
   | AgentTool<any>[]
   | ((context: ExtraToolsContext) => AgentTool<any>[]);
 
+export interface StartLarkBotKeepaliveOptions {
+  enabled?: boolean;
+  intervalMs?: number;
+  url?: string;
+}
+
 export interface StartLarkBotOptions {
   /** 环境变量来源，默认 process.env。测试/示例可以传一个隔离的 env。 */
   env?: NodeJS.ProcessEnv;
@@ -42,10 +80,55 @@ export interface StartLarkBotOptions {
   botName?: string;
   /** 追加到系统提示末尾的示例/业务规则。 */
   systemPromptExtra?: string;
+  /** 系统提示：字符串或按会话 key 解析；配合 systemPromptMode 追加/替换。 */
+  systemPrompt?: SystemPromptInput;
+  systemPromptMode?: 'append' | 'replace';
   /** 示例或业务侧追加的自定义 agent 工具（静态数组或按 config/env 构建的工厂）。 */
   extraTools?: ExtraToolsOption;
   /** 按会话创建的自定义 agent 工具；工厂会拿到该会话的 transcript 读取器。 */
   sessionTools?: SessionToolsFactory;
+  /** 按轮次创建的工具（可读取本轮 TurnState）。 */
+  createTurnTools?: TurnToolsFactory;
+  onTurnStart?: SessionOverrides['onTurnStart'];
+  onTurnEnd?: SessionOverrides['onTurnEnd'];
+  /** 飞书内置工具开关/白名单/过滤函数。 */
+  larkTools?: LarkToolsOption;
+  /** pi-agent-core 配置透传（finishTurn/maxTurns/beforeToolCall/onPayload…）。 */
+  agentOptions?: AgentOptionsOption;
+  toolExecution?: 'parallel' | 'sequential';
+  maxTurns?: number;
+  /** 回复模式：tool-only 时工具是唯一出口，不自动发送最终文本。 */
+  replyMode?: ReplyMode;
+  autoReply?: boolean;
+  replySenderHooks?: ReplySenderHooks;
+  createReplySender?: ReplySenderFactory;
+  replySender?: ReplySenderFactory;
+  deliver?: DeliveryHandler;
+  retry?: RetryOptions;
+  /** 会话持久化（未传且配置 LARK_SESSION_STORE_DIR 时用文件实现）。 */
+  store?: SessionStore;
+  storeDebounceMs?: number;
+  seedContext?: SeedContextProvider;
+  traceDefaults?: TraceDefaultsProvider;
+  /** 直接注入模型/模型集合（跳过 env 的 PI_* 模型配置）。 */
+  model?: InjectedModel;
+  createModel?: (
+    config: Config,
+    logger: Logger,
+    env: NodeJS.ProcessEnv,
+  ) => ResolvedModel | Promise<ResolvedModel>;
+  /** 等价 webhook 路径；覆盖 LARK_WEBHOOK_PATH(S)。 */
+  webhookPaths?: string[];
+  /** 覆盖内置首页/OAuth 页面。 */
+  web?: WebServerOptions;
+  /** 按需保活：true/对象覆盖配置，false 关闭。 */
+  keepalive?: boolean | StartLarkBotKeepaliveOptions;
+  /** 卡片回调同步处理器（在当前 HTTP 请求内返回响应体）。 */
+  onCardAction?: CardActionHandler;
+  /** 通用同步事件钩子：返回非 undefined 时同步响应。 */
+  onEvent?: SyncEventHook;
+  /** 其它飞书事件（进群欢迎、单聊创建等）。 */
+  onLarkEvent?: LarkEventHook;
   /** 追加网页应用页面/API 或覆盖默认行为。 */
   configureWeb?: ConfigureWeb;
   /** 覆盖监听端口；默认 PORT。传 0 让系统分配（测试/示例常用）。 */
@@ -93,7 +176,24 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
   if (options.systemPromptExtra !== undefined) {
     config.lark.systemPromptExtra = options.systemPromptExtra;
   }
+  if (options.systemPromptMode) {
+    config.lark.systemPromptMode = options.systemPromptMode;
+  }
   if (options.botName) config.lark.botName = options.botName;
+  if (options.webhookPaths?.length) {
+    const paths = [
+      ...new Set(
+        options.webhookPaths
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((item) => (item.startsWith('/') ? item : `/${item}`)),
+      ),
+    ];
+    if (paths.length > 0) {
+      config.lark.webhookPaths = paths;
+      config.lark.webhookPath = paths[0]!;
+    }
+  }
 
   const lark = new Lark({
     appId: config.lark.appId,
@@ -107,7 +207,19 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
   const botName = config.lark.botName ?? botInfo?.appName ?? '飞书助手';
   const botOpenId = botInfo?.openId;
 
-  const { models, model, display } = createAgentModel(config.model, logger);
+  const resolvedModel: ResolvedModel = options.createModel
+    ? await options.createModel(config, logger, env)
+    : options.model
+      ? {
+          models: options.model.models,
+          model: options.model.model,
+          providerId: options.model.providerId ?? options.model.model.provider,
+          display:
+            options.model.display ??
+            `${options.model.providerId ?? options.model.model.provider}/${options.model.model.id}`,
+        }
+      : createAgentModel(config.model, logger);
+  const { models, model, display } = resolvedModel;
   // 让后续逻辑（图片输入判断、上下文预算）使用最终模型的真实能力。
   config.model.contextWindow = model.contextWindow;
   config.model.maxTokens = model.maxTokens;
@@ -170,6 +282,12 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
       ? options.extraTools({ config, logger, env })
       : (options.extraTools ?? []);
 
+  const store =
+    options.store ??
+    (env.LARK_SESSION_STORE_DIR?.trim()
+      ? new FileSessionStore(env.LARK_SESSION_STORE_DIR.trim())
+      : undefined);
+
   const sessions = new SessionManager({
     lark,
     config,
@@ -184,6 +302,26 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     tracer,
     ...(extraTools.length > 0 ? { extraTools } : {}),
     ...(options.sessionTools ? { sessionTools: options.sessionTools } : {}),
+    ...(options.createTurnTools ? { createTurnTools: options.createTurnTools } : {}),
+    ...(options.onTurnStart ? { onTurnStart: options.onTurnStart } : {}),
+    ...(options.onTurnEnd ? { onTurnEnd: options.onTurnEnd } : {}),
+    ...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
+    ...(options.systemPromptMode ? { systemPromptMode: options.systemPromptMode } : {}),
+    ...(options.larkTools !== undefined ? { larkTools: options.larkTools } : {}),
+    ...(options.agentOptions ? { agentOptions: options.agentOptions } : {}),
+    ...(options.toolExecution ? { toolExecution: options.toolExecution } : {}),
+    ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
+    ...(options.replyMode ? { replyMode: options.replyMode } : {}),
+    ...(options.autoReply !== undefined ? { autoReply: options.autoReply } : {}),
+    ...(options.replySenderHooks ? { replySenderHooks: options.replySenderHooks } : {}),
+    ...(options.createReplySender ? { createReplySender: options.createReplySender } : {}),
+    ...(options.replySender ? { replySender: options.replySender } : {}),
+    ...(options.deliver ? { deliver: options.deliver } : {}),
+    ...(options.retry !== undefined ? { retry: options.retry } : {}),
+    ...(store ? { store } : {}),
+    ...(options.storeDebounceMs !== undefined ? { storeDebounceMs: options.storeDebounceMs } : {}),
+    ...(options.seedContext ? { seedContext: options.seedContext } : {}),
+    ...(options.traceDefaults ? { traceDefaults: options.traceDefaults } : {}),
     logger,
   });
   sessions.startSweeper();
@@ -201,6 +339,9 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     modelDisplay: display,
     botName,
     ...(botOpenId ? { botOpenId } : {}),
+    ...(options.onCardAction ? { onCardAction: options.onCardAction } : {}),
+    ...(options.onEvent ? { onEvent: options.onEvent } : {}),
+    ...(options.onLarkEvent ? { onLarkEvent: options.onLarkEvent } : {}),
   });
 
   const verifier = new LarkEventVerifier({
@@ -219,6 +360,20 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     sessions,
     logger,
     modelDisplay: display,
+    lark,
+    images,
+    files,
+    ...(links ? { links } : {}),
+    tracer,
+    oauth,
+    ...(options.web
+      ? {
+          web: {
+            home: options.web.home ?? config.web?.home ?? true,
+            auth: options.web.auth ?? config.web?.auth ?? true,
+          },
+        }
+      : {}),
     ...(options.configureWeb ? { configureWeb: options.configureWeb } : {}),
   });
 
@@ -233,10 +388,32 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
   const actualPort =
     address && typeof address === 'object' ? (address as AddressInfo).port : port;
 
+  let keepalive: Keepalive | undefined;
+  const keepaliveOption =
+    typeof options.keepalive === 'object' ? options.keepalive : undefined;
+  const keepaliveEnabled =
+    typeof options.keepalive === 'boolean'
+      ? options.keepalive
+      : (keepaliveOption?.enabled ?? config.keepalive?.enabled ?? false);
+  if (keepaliveEnabled) {
+    const keepaliveUrl =
+      keepaliveOption?.url ??
+      config.keepalive?.url ??
+      `http://127.0.0.1:${actualPort}/healthz`;
+    keepalive = new Keepalive({
+      url: keepaliveUrl,
+      intervalMs: keepaliveOption?.intervalMs ?? config.keepalive?.intervalMs ?? 20_000,
+      isActive: () => sessions.stats().running > 0,
+      logger,
+    });
+    keepalive.start();
+  }
+
   logger.info(`${appName} started`, {
     host,
     port: actualPort,
     webhookPath: config.lark.webhookPath,
+    webhookPaths: config.lark.webhookPaths,
     publicUrl: config.lark.publicUrl ?? null,
     model: display,
     botName,
@@ -254,6 +431,10 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     larkflareDatabase: config.oauth.enabled ? config.oauth.database : null,
     linkReading: config.links.enabled ? config.links.preview : false,
     langfuseTracing: tracer.enabled ? `${config.langfuse.host} (${config.langfuse.environment ?? 'default'})` : null,
+    keepalive: keepaliveEnabled
+      ? (keepaliveOption?.url ?? config.keepalive?.url ?? `http://127.0.0.1:${actualPort}/healthz`)
+      : null,
+    sessionStore: store ? store.constructor.name : null,
   });
 
   return {
@@ -272,6 +453,8 @@ export async function startLarkBot(options: StartLarkBotOptions = {}): Promise<R
     botName,
     port: actualPort,
     close: async () => {
+      keepalive?.stop();
+      await sessions.flushStores().catch(() => undefined);
       await app.close().catch((error) => {
         logger.warn('http close failed', { error: errorMessage(error) });
       });

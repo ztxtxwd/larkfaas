@@ -2,11 +2,62 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseLogLevel, type LogLevel } from './utils/log.js';
 
-export type ModelPreset = 'custom' | 'openai' | 'anthropic' | 'deepseek' | 'openrouter';
-export type ModelApi = 'openai-completions' | 'anthropic-messages';
+export type ModelPreset = 'custom' | 'openai' | 'anthropic' | 'deepseek' | 'openrouter' | 'google';
+export type ModelApi = 'openai-completions' | 'anthropic-messages' | 'google-generative-ai';
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high';
 export type GroupMode = 'mention' | 'all';
 export type ReplyFormat = 'auto' | 'text' | 'card';
+export type SystemPromptMode = 'append' | 'replace';
+export type ToolExecutionMode = 'parallel' | 'sequential';
+export type ToolChoice = 'auto' | 'none';
+
+/** 模型档案：LLM_PROFILES 里的单个命名项。 */
+export interface LlmProfile {
+  provider?: string;
+  preset?: string;
+  api?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  modelId?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: string | string[];
+  thinkingLevel?: string;
+  temperature?: number;
+  compat?: Record<string, unknown> | string;
+  toolChoice?: string;
+  /** 网关适配名或自定义函数（函数仅程序化传入 profile 时可用）。 */
+  adapt?: string;
+}
+
+export interface AgentConfig {
+  /** LLM 瞬时错误整轮重试。 */
+  retry: {
+    maxRetries: number;
+    delayMs: number;
+  };
+  /** 单轮最多模型回合数；未配置表示不限制。 */
+  maxTurns?: number;
+  /** 同一 assistant 消息里多个工具调用的执行方式。 */
+  toolExecution: ToolExecutionMode;
+}
+
+export interface WebConfig {
+  /** 是否注册内置首页（GET /）。关闭后可由 configureWeb 自己注册。 */
+  home: boolean;
+  /** 是否注册内置飞书登录路由（/auth/feishu/*、/api/auth/*）。 */
+  auth: boolean;
+}
+
+export interface KeepaliveConfig {
+  /** 有 running session 时定时 GET 自己，避免平台按无请求缩容。 */
+  enabled: boolean;
+  intervalMs: number;
+  /** 默认取 LARK_PUBLIC_URL + /healthz；未配置公开地址时由 app 回落为本机 /healthz。 */
+  url?: string;
+}
 
 export interface LarkConfig {
   appId: string;
@@ -16,6 +67,8 @@ export interface LarkConfig {
   verificationToken?: string;
   botName?: string;
   webhookPath: string;
+  /** 允许的 webhook 路径列表（包含 webhookPath），可配置多个等价入口。 */
+  webhookPaths: string[];
   host: string;
   port: number;
   /** 对外根地址（如 https://bot.example.com），用于拼接网页登录 OAuth 回调。 */
@@ -100,6 +153,9 @@ export interface LarkConfig {
    */
   inboundMaxAgeSec: number;
   systemPromptExtra?: string;
+  /** 追加或替换默认系统提示（配合 systemPromptMode）。 */
+  systemPrompt?: string;
+  systemPromptMode: SystemPromptMode;
 }
 
 export interface ModelExplicitOverrides {
@@ -123,6 +179,11 @@ export interface ModelConfig {
   thinkingLevel: ThinkingLevel;
   temperature?: number;
   compat?: Record<string, unknown>;
+  /** 简单请求默认 toolChoice；未配置时交给 provider。 */
+  toolChoice?: ToolChoice;
+  /** 命名档案名（LLM_PROFILE）与网关适配名。 */
+  profile?: string;
+  adapt?: string;
   /** 用户显式设置的字段；内置 provider 只有显式设置时才覆盖目录元数据。 */
   explicit: ModelExplicitOverrides;
 }
@@ -234,6 +295,9 @@ export interface Config {
   oauth: OAuthConfig;
   links: LinkConfig;
   langfuse: LangfuseConfig;
+  agent: AgentConfig;
+  web: WebConfig;
+  keepalive: KeepaliveConfig;
 }
 
 const PRESETS: Record<Exclude<ModelPreset, 'custom'>, { api: ModelApi; baseUrl: string }> = {
@@ -241,6 +305,7 @@ const PRESETS: Record<Exclude<ModelPreset, 'custom'>, { api: ModelApi; baseUrl: 
   anthropic: { api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' },
   deepseek: { api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
   openrouter: { api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1' },
+  google: { api: 'google-generative-ai', baseUrl: 'https://generativelanguage.googleapis.com' },
 };
 
 /**
@@ -250,9 +315,17 @@ const PRESETS: Record<Exclude<ModelPreset, 'custom'>, { api: ModelApi; baseUrl: 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const appId = required(env, 'LARK_APP_ID');
   const appSecret = required(env, 'LARK_APP_SECRET');
-  const modelId = required(env, 'PI_MODEL');
 
-  const presetRaw = (env.PI_PROVIDER ?? 'custom').trim().toLowerCase();
+  const { name: profileName, profile } = readLlmProfile(env);
+  // 选中的档案覆盖对应 PI_* 环境变量；档案缺省的字段回落到环境变量默认值。
+  const effective: NodeJS.ProcessEnv = profile ? { ...env, ...profileToEnv(profile) } : env;
+  const modelId =
+    effective.PI_MODEL?.trim() ||
+    (() => {
+      throw new Error('缺少必填环境变量 PI_MODEL（或在 LLM_PROFILES 当前档案的 model 中配置）');
+    })();
+
+  const presetRaw = (effective.PI_PROVIDER ?? 'custom').trim().toLowerCase();
   if (presetRaw !== 'custom' && !(presetRaw in PRESETS)) {
     throw new Error(
       `PI_PROVIDER=${presetRaw} 不支持；可选 custom / ${Object.keys(PRESETS).join(' / ')}`,
@@ -260,15 +333,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const preset = presetRaw as ModelPreset;
   const presetDefaults = preset === 'custom' ? undefined : PRESETS[preset];
-  const api = (env.PI_API ?? presetDefaults?.api ?? 'openai-completions') as ModelApi;
-  if (api !== 'openai-completions' && api !== 'anthropic-messages') {
-    throw new Error(`PI_API 只支持 openai-completions / anthropic-messages，收到 ${api}`);
+  const adapt = effective.PI_ADAPT?.trim() || undefined;
+  const api = (effective.PI_API ??
+    presetDefaults?.api ??
+    (adapt === 'gemini' ? 'google-generative-ai' : 'openai-completions')) as ModelApi;
+  if (
+    api !== 'openai-completions' &&
+    api !== 'anthropic-messages' &&
+    api !== 'google-generative-ai'
+  ) {
+    throw new Error(
+      `PI_API 只支持 openai-completions / anthropic-messages / google-generative-ai，收到 ${api}`,
+    );
   }
-  const baseUrl = (env.PI_BASE_URL ?? presetDefaults?.baseUrl ?? '').replace(/\/+$/, '');
+  const baseUrl = (
+    effective.PI_BASE_URL ??
+    presetDefaults?.baseUrl ??
+    (api === 'google-generative-ai' ? 'https://generativelanguage.googleapis.com' : '')
+  ).replace(/\/+$/, '');
   if (!baseUrl) {
     throw new Error('缺少 PI_BASE_URL（OpenAI/Anthropic 兼容网关地址），例如 https://api.deepseek.com/v1');
   }
-  const contextWindow = int(env, 'PI_CONTEXT_WINDOW', 128_000, 1_000, 2_000_000);
+  const contextWindow = int(effective, 'PI_CONTEXT_WINDOW', 128_000, 1_000, 2_000_000);
   // 字符预算按中文最坏情况（约 1 字符/token）保守估算，留出输出和工具结果空间。
   const maxContextChars = int(
     env,
@@ -280,30 +366,47 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const defaultToolChars = Math.min(16_000, Math.max(2_000, Math.floor(maxContextChars / 4)));
   const defaultHistoryChars = Math.min(12_000, Math.max(2_000, Math.floor(maxContextChars / 3)));
 
-  const maxTokens = int(env, 'PI_MAX_TOKENS', 8192, 1, contextWindow);
-  const reasoning = bool(env, 'PI_REASONING', false);
-  const input = parseInput(env.PI_INPUT);
+  const maxTokens = int(effective, 'PI_MAX_TOKENS', 8192, 1, contextWindow);
+  const reasoning = bool(effective, 'PI_REASONING', false);
+  const input = parseInput(effective.PI_INPUT);
   const explicit: ModelExplicitOverrides = {
-    ...(env.PI_BASE_URL?.trim() ? { baseUrl } : {}),
-    ...(env.PI_CONTEXT_WINDOW?.trim() ? { contextWindow } : {}),
-    ...(env.PI_MAX_TOKENS?.trim() ? { maxTokens } : {}),
-    ...(env.PI_REASONING?.trim() ? { reasoning } : {}),
-    ...(env.PI_INPUT?.trim() ? { input } : {}),
+    ...(effective.PI_BASE_URL?.trim() ? { baseUrl } : {}),
+    ...(effective.PI_CONTEXT_WINDOW?.trim() ? { contextWindow } : {}),
+    ...(effective.PI_MAX_TOKENS?.trim() ? { maxTokens } : {}),
+    ...(effective.PI_REASONING?.trim() ? { reasoning } : {}),
+    ...(effective.PI_INPUT?.trim() ? { input } : {}),
   };
+
+  const adaptCompat: Record<string, Record<string, unknown>> = {
+    deepseek: { thinkingFormat: 'deepseek' },
+    qwen: { thinkingFormat: 'qwen' },
+    'qwen-chat-template': { thinkingFormat: 'qwen-chat-template' },
+    openrouter: { thinkingFormat: 'openrouter' },
+  };
+  const envCompat = effective.PI_COMPAT_JSON ? parseCompat(effective.PI_COMPAT_JSON) : undefined;
+  const adaptDefaults = adapt ? adaptCompat[adapt] : undefined;
+  const compat =
+    adaptDefaults || envCompat
+      ? { ...(adaptDefaults ?? {}), ...(envCompat ?? {}) }
+      : undefined;
+  const toolChoice = parseToolChoice(effective.PI_TOOL_CHOICE);
 
   const model: ModelConfig = {
     preset,
     api,
     modelId,
     baseUrl,
-    ...(env.PI_API_KEY?.trim() ? { apiKey: env.PI_API_KEY.trim() } : {}),
+    ...(effective.PI_API_KEY?.trim() ? { apiKey: effective.PI_API_KEY.trim() } : {}),
     contextWindow,
     maxTokens,
     reasoning,
     input,
-    thinkingLevel: parseThinkingLevel(env.PI_THINKING_LEVEL),
-    ...(env.PI_TEMPERATURE ? { temperature: float(env.PI_TEMPERATURE, 0, 2) } : {}),
-    ...(env.PI_COMPAT_JSON ? { compat: parseCompat(env.PI_COMPAT_JSON) } : {}),
+    thinkingLevel: parseThinkingLevel(effective.PI_THINKING_LEVEL),
+    ...(effective.PI_TEMPERATURE ? { temperature: float(effective.PI_TEMPERATURE, 0, 2) } : {}),
+    ...(compat ? { compat } : {}),
+    ...(toolChoice ? { toolChoice } : {}),
+    ...(profileName ? { profile: profileName } : {}),
+    ...(adapt ? { adapt } : {}),
     explicit,
   };
 
@@ -463,6 +566,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...splitPaths(env.LARK_MEDIA_DIRS),
   ]);
 
+  const webhookPaths = parseWebhookPaths(env);
   const lark: LarkConfig = {
     appId,
     appSecret,
@@ -472,7 +576,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ? { verificationToken: env.LARK_VERIFICATION_TOKEN.trim() }
       : {}),
     ...(env.LARK_BOT_NAME?.trim() ? { botName: env.LARK_BOT_NAME.trim() } : {}),
-    webhookPath: normalizePath(env.LARK_WEBHOOK_PATH ?? '/webhook'),
+    webhookPath: webhookPaths[0] ?? '/webhook',
+    webhookPaths,
     host: env.HOST ?? '0.0.0.0',
     port: int(env, 'PORT', 3227, 1, 65_535),
     ...(publicUrl ? { publicUrl } : {}),
@@ -559,6 +664,40 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(env.LARK_SYSTEM_PROMPT_EXTRA?.trim()
       ? { systemPromptExtra: env.LARK_SYSTEM_PROMPT_EXTRA.trim() }
       : {}),
+    ...(env.LARK_SYSTEM_PROMPT?.trim()
+      ? { systemPrompt: env.LARK_SYSTEM_PROMPT.trim() }
+      : {}),
+    systemPromptMode: parseSystemPromptMode(env.LARK_SYSTEM_PROMPT_MODE),
+  };
+
+  const retryDisabled = env.LARK_LLM_RETRY?.trim()
+    ? !bool(env, 'LARK_LLM_RETRY', true)
+    : false;
+  const maxTurnsRaw = env.LARK_MAX_TURNS?.trim();
+  const maxTurns = maxTurnsRaw ? int(env, 'LARK_MAX_TURNS', 0, 0, 1000) : 0;
+  const agent: AgentConfig = {
+    retry: {
+      maxRetries: retryDisabled ? 0 : int(env, 'LARK_LLM_RETRY_MAX', 1, 0, 10),
+      delayMs: int(env, 'LARK_LLM_RETRY_DELAY_MS', 500, 0, 60_000),
+    },
+    ...(maxTurns > 0 ? { maxTurns } : {}),
+    toolExecution: parseToolExecution(env.LARK_TOOL_EXECUTION),
+  };
+
+  const web: WebConfig = {
+    home: bool(env, 'LARK_WEB_HOME', true),
+    auth: bool(env, 'LARK_WEB_AUTH', true),
+  };
+
+  const keepaliveUrl = env.LARK_KEEPALIVE_URL?.trim() || undefined;
+  const keepalive: KeepaliveConfig = {
+    enabled: bool(env, 'LARK_KEEPALIVE', Boolean(publicUrl || keepaliveUrl)),
+    intervalMs: int(env, 'LARK_KEEPALIVE_INTERVAL_MS', 20_000, 1_000, 300_000),
+    ...(keepaliveUrl
+      ? { url: keepaliveUrl }
+      : publicUrl
+        ? { url: `${publicUrl}/healthz` }
+        : {}),
   };
 
   if (!lark.encryptKey && !lark.verificationToken && env.NODE_ENV === 'production') {
@@ -572,7 +711,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
   }
 
-  return { lark, model, speech, oauth, links, langfuse };
+  return { lark, model, speech, oauth, links, langfuse, agent, web, keepalive };
 }
 
 /**
@@ -648,6 +787,92 @@ function optionalReaction(env: NodeJS.ProcessEnv, name: string, fallback: string
   if (!raw) return fallback;
   if (['none', 'off', '-', 'false'].includes(raw.toLowerCase())) return '';
   return raw;
+}
+
+function readLlmProfile(env: NodeJS.ProcessEnv): {
+  name?: string;
+  profile?: LlmProfile;
+} {
+  const name = env.LLM_PROFILE?.trim();
+  if (!name) return {};
+  const raw = env.LLM_PROFILES?.trim();
+  if (!raw) {
+    throw new Error('LLM_PROFILE 需要同时配置 LLM_PROFILES（JSON 对象，键是档案名）');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('LLM_PROFILES 需要是 JSON 对象');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('LLM_PROFILES 需要是 JSON 对象');
+  }
+  const entry = (parsed as Record<string, unknown>)[name];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error(`LLM_PROFILES 里没有名为 ${name} 的档案`);
+  }
+  return { name, profile: entry as LlmProfile };
+}
+
+function profileToEnv(profile: LlmProfile): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  const provider = profile.provider ?? profile.preset;
+  if (provider !== undefined) out.PI_PROVIDER = String(provider);
+  if (profile.api !== undefined) out.PI_API = String(profile.api);
+  if (profile.baseUrl !== undefined) out.PI_BASE_URL = String(profile.baseUrl);
+  if (profile.apiKey !== undefined) out.PI_API_KEY = String(profile.apiKey);
+  const model = profile.model ?? profile.modelId;
+  if (model !== undefined) out.PI_MODEL = String(model);
+  if (profile.contextWindow !== undefined) out.PI_CONTEXT_WINDOW = String(profile.contextWindow);
+  if (profile.maxTokens !== undefined) out.PI_MAX_TOKENS = String(profile.maxTokens);
+  if (profile.reasoning !== undefined) out.PI_REASONING = String(profile.reasoning);
+  if (profile.input !== undefined) {
+    out.PI_INPUT = Array.isArray(profile.input) ? profile.input.join(',') : profile.input;
+  }
+  if (profile.thinkingLevel !== undefined) out.PI_THINKING_LEVEL = String(profile.thinkingLevel);
+  if (profile.temperature !== undefined) out.PI_TEMPERATURE = String(profile.temperature);
+  if (profile.compat !== undefined) {
+    out.PI_COMPAT_JSON =
+      typeof profile.compat === 'string' ? profile.compat : JSON.stringify(profile.compat);
+  }
+  if (profile.toolChoice !== undefined) out.PI_TOOL_CHOICE = String(profile.toolChoice);
+  if (profile.adapt !== undefined) out.PI_ADAPT = String(profile.adapt);
+  return out;
+}
+
+function parseToolChoice(raw: string | undefined): ToolChoice | undefined {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === 'auto' || value === 'none') return value;
+  throw new Error(`PI_TOOL_CHOICE 只支持 auto / none，收到 ${raw}`);
+}
+
+function parseSystemPromptMode(raw: string | undefined): SystemPromptMode {
+  const value = (raw ?? 'append').trim().toLowerCase();
+  if (value === 'append' || value === 'replace') return value;
+  throw new Error(`LARK_SYSTEM_PROMPT_MODE 只支持 append / replace，收到 ${raw}`);
+}
+
+function parseToolExecution(raw: string | undefined): ToolExecutionMode {
+  const value = (raw ?? 'parallel').trim().toLowerCase();
+  if (value === 'parallel' || value === 'sequential') return value;
+  throw new Error(`LARK_TOOL_EXECUTION 只支持 parallel / sequential，收到 ${raw}`);
+}
+
+function parseWebhookPaths(env: NodeJS.ProcessEnv): string[] {
+  const paths: string[] = [];
+  const single = env.LARK_WEBHOOK_PATH?.trim();
+  if (single) paths.push(normalizePath(single));
+  const many = env.LARK_WEBHOOK_PATHS?.trim();
+  if (many) {
+    for (const part of many.split(',')) {
+      const value = part.trim();
+      if (value) paths.push(normalizePath(value));
+    }
+  }
+  if (paths.length === 0) paths.push('/webhook');
+  return [...new Set(paths)];
 }
 
 function parseInput(raw: string | undefined): Array<'text' | 'image'> {

@@ -20,6 +20,7 @@ import {
   type ParsedFileRef,
 } from '../lark/index.js';
 import type { LarkEventEnvelope, LarkMessage } from '../lark/types.js';
+import { isCardActionPayload } from '../lark/events.js';
 import {
   buildLoginCard,
   loadForwardedImage,
@@ -34,6 +35,52 @@ import { detectImageMimeType } from '../utils/image.js';
 import type { ImageFileStore } from '../utils/image-store.js';
 import { Logger } from '../utils/log.js';
 import { handleCommand } from './commands.js';
+
+export interface SyncEventContext {
+  eventType?: string;
+  eventId?: string;
+}
+
+export interface SyncEventHandlingResult {
+  handled: boolean;
+  /** 同步响应体（对象原样作为 JSON 返回；Response 直接返回）。 */
+  result?: unknown;
+}
+
+/** 卡片回调的归一化事件（兼容新版 card.action.trigger 和旧版扁平回调）。 */
+export interface CardActionEvent {
+  eventType: string;
+  legacy: boolean;
+  openId?: string;
+  userId?: string;
+  openMessageId?: string;
+  openChatId?: string;
+  action?: Record<string, unknown>;
+  operator?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+  raw: LarkEventEnvelope;
+}
+
+export interface CardActionContext extends SyncEventContext {
+  payload: LarkEventEnvelope;
+}
+
+export type CardActionHandler = (
+  event: CardActionEvent,
+  context: CardActionContext,
+) => unknown | void | Promise<unknown | void>;
+
+/** 通用同步事件钩子：返回非 undefined 时在当前 HTTP 请求里直接作为响应体。 */
+export type SyncEventHook = (
+  payload: LarkEventEnvelope,
+  context: SyncEventContext,
+) => unknown | void | Promise<unknown | void>;
+
+/** 其它飞书事件（进群欢迎、单聊创建等）的异步钩子。 */
+export type LarkEventHook = (
+  payload: LarkEventEnvelope,
+  context: SyncEventContext,
+) => void | Promise<void>;
 
 export interface BotHandlerOptions {
   lark: Lark;
@@ -51,6 +98,12 @@ export interface BotHandlerOptions {
   modelDisplay: string;
   botName: string;
   botOpenId?: string;
+  /** 卡片回调同步处理器：在当前 HTTP 请求内执行并返回响应体。 */
+  onCardAction?: CardActionHandler;
+  /** 通用同步事件钩子（卡片回调或任意事件）：返回非 undefined 时同步响应。 */
+  onEvent?: SyncEventHook;
+  /** 其它飞书事件（im.chat.member.bot.added_v1 / p2p_chat_create 等）的异步钩子。 */
+  onLarkEvent?: LarkEventHook;
 }
 
 /**
@@ -84,6 +137,10 @@ export class BotHandler {
 
   async onEvent(payload: LarkEventEnvelope): Promise<void> {
     const eventType = payload.header?.event_type;
+    const context: SyncEventContext = {
+      ...(eventType ? { eventType } : {}),
+      ...(payload.header?.event_id ? { eventId: payload.header.event_id } : {}),
+    };
     if (eventType === 'im.message.receive_v1') {
       const event = payload.event;
       if (!event) return;
@@ -94,7 +151,51 @@ export class BotHandler {
       this.logger.debug('message recalled', { eventId: payload.header?.event_id });
       return;
     }
+    if (this.options.onLarkEvent) {
+      try {
+        await this.options.onLarkEvent(payload, context);
+      } catch (error) {
+        this.logger.error('onLarkEvent failed', {
+          eventType: eventType ?? 'unknown',
+          error: errorMessage(error),
+        });
+      }
+      return;
+    }
     this.logger.debug('event ignored', { eventType: eventType ?? 'unknown' });
+  }
+
+  /**
+   * 同步事件入口（卡片回调等）：直接返回响应体，不进入异步 ACK 队列。
+   * 卡片回调不按消息年龄丢弃，也不做 message_id 去重。
+   */
+  async handleSyncEvent(payload: LarkEventEnvelope): Promise<SyncEventHandlingResult> {
+    const eventType =
+      payload.header?.event_type ??
+      (isCardActionPayload(payload) ? 'card.action.trigger' : undefined);
+    const context: SyncEventContext = {
+      ...(eventType ? { eventType } : {}),
+      ...(payload.header?.event_id ? { eventId: payload.header.event_id } : {}),
+    };
+    const cardAction = isCardActionPayload(payload);
+    if (cardAction) {
+      if (this.options.onCardAction) {
+        const event = parseCardActionEvent(payload);
+        const result = await this.options.onCardAction(event, { ...context, payload });
+        return { handled: true, result: result ?? {} };
+      }
+      if (this.options.onEvent) {
+        const result = await this.options.onEvent(payload, context);
+        return { handled: true, result: result ?? {} };
+      }
+      // 没有卡片处理器也返回空对象，避免飞书把回调当失败重试。
+      return { handled: true, result: {} };
+    }
+    if (this.options.onEvent) {
+      const result = await this.options.onEvent(payload, context);
+      if (result !== undefined) return { handled: true, result };
+    }
+    return { handled: false };
   }
 
   private async onMessage(event: Record<string, unknown>): Promise<void> {
@@ -879,6 +980,53 @@ export class BotHandler {
     });
     return new Map([...files].map(([fileKey, file]) => [fileKey, filePreviewInfo(file)]));
   }
+}
+
+/** 归一化新版 card.action.trigger 与旧版扁平卡片回调。 */
+export function parseCardActionEvent(payload: LarkEventEnvelope): CardActionEvent {
+  const record = asRecord(payload) ?? {};
+  const event = asRecord(record.event) ?? {};
+  const legacy = !record.header;
+  const operator = asRecord(event.operator) ?? asRecord(record.operator);
+  const context = asRecord(event.context) ?? asRecord(record.context);
+  const action =
+    asRecord(event.action) ?? asRecord(record.action) ?? asRecord(record.value);
+  const openId = firstString(operator, ['open_id', 'openId']) ??
+    firstString(record, ['open_id', 'openId']) ??
+    firstString(context, ['open_id', 'openId']);
+  const userId = firstString(operator, ['user_id', 'userId']) ??
+    firstString(record, ['user_id', 'userId']) ??
+    firstString(context, ['user_id', 'userId']);
+  const openMessageId = firstString(event, ['open_message_id', 'openMessageId']) ??
+    firstString(context, ['open_message_id', 'openMessageId']) ??
+    firstString(record, ['open_message_id', 'openMessageId']);
+  const openChatId = firstString(event, ['open_chat_id', 'openChatId']) ??
+    firstString(context, ['open_chat_id', 'openChatId']) ??
+    firstString(record, ['open_chat_id', 'openChatId']);
+  return {
+    eventType:
+      typeof payload.header?.event_type === 'string'
+        ? payload.header.event_type
+        : 'card.action.trigger',
+    legacy,
+    ...(openId ? { openId } : {}),
+    ...(userId ? { userId } : {}),
+    ...(openMessageId ? { openMessageId } : {}),
+    ...(openChatId ? { openChatId } : {}),
+    ...(action ? { action } : {}),
+    ...(operator ? { operator } : {}),
+    ...(context ? { context } : {}),
+    raw: payload,
+  };
+}
+
+function firstString(record: Record<string, unknown> | undefined, keys: string[]): string | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
 }
 
 function maskOpenId(openId: string): string {

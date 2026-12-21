@@ -270,3 +270,101 @@ test('startLarkBot resolves context budgets from the passed env, not process.env
     }
   }
 });
+
+test('LLM_PROFILE selects a named profile with api/baseUrl/model/reasoning/adapt', () => {
+  const config = loadConfig({
+    ...base,
+    PI_MODEL: 'env-model',
+    LLM_PROFILE: 'deepseek',
+    LLM_PROFILES: JSON.stringify({
+      deepseek: {
+        api: 'openai-completions',
+        baseUrl: 'https://gateway.example.com/v1',
+        apiKey: 'profile-key',
+        model: 'deepseek-chat',
+        reasoning: true,
+        toolChoice: 'none',
+        adapt: 'deepseek',
+      },
+      gemini: {
+        api: 'google-generative-ai',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        model: 'gemini-2.5-flash',
+        reasoning: true,
+      },
+    }),
+  });
+  assert.equal(config.model.profile, 'deepseek');
+  assert.equal(config.model.adapt, 'deepseek');
+  assert.equal(config.model.modelId, 'deepseek-chat');
+  assert.equal(config.model.baseUrl, 'https://gateway.example.com/v1');
+  assert.equal(config.model.apiKey, 'profile-key');
+  assert.equal(config.model.reasoning, true);
+  assert.equal(config.model.toolChoice, 'none');
+  assert.equal(config.model.compat?.thinkingFormat, 'deepseek');
+
+  const gemini = loadConfig({
+    ...base,
+    LLM_PROFILE: 'gemini',
+    LLM_PROFILES: JSON.stringify({
+      gemini: {
+        api: 'google-generative-ai',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        apiKey: 'g-key',
+        model: 'gemini-2.5-flash',
+        reasoning: true,
+      },
+    }),
+  });
+  assert.equal(gemini.model.api, 'google-generative-ai');
+  assert.equal(gemini.model.modelId, 'gemini-2.5-flash');
+
+  assert.throws(
+    () => loadConfig({ ...base, LLM_PROFILE: 'missing', LLM_PROFILES: '{"a":{"model":"x"}}' }),
+    /LLM_PROFILES/,
+  );
+  assert.throws(
+    () => loadConfig({ ...base, LLM_PROFILE: 'x' }),
+    /LLM_PROFILES/,
+  );
+});
+
+test('system prompt, webhook paths, agent retry and web/keepalive config parse', () => {
+  const config = loadConfig({
+    ...base,
+    LARK_SYSTEM_PROMPT: 'CUSTOM PROMPT',
+    LARK_SYSTEM_PROMPT_MODE: 'replace',
+    LARK_WEBHOOK_PATHS: '/webhook, /feishu/events , /feishu/card',
+    LARK_LLM_RETRY_MAX: '3',
+    LARK_LLM_RETRY_DELAY_MS: '10',
+    LARK_MAX_TURNS: '8',
+    LARK_TOOL_EXECUTION: 'sequential',
+    LARK_WEB_HOME: 'false',
+    LARK_WEB_AUTH: 'false',
+    LARK_PUBLIC_URL: 'https://bot.example.com',
+    LARK_KEEPALIVE_INTERVAL_MS: '15000',
+  });
+  assert.equal(config.lark.systemPrompt, 'CUSTOM PROMPT');
+  assert.equal(config.lark.systemPromptMode, 'replace');
+  assert.deepEqual(config.lark.webhookPaths, ['/webhook', '/feishu/events', '/feishu/card']);
+  assert.equal(config.lark.webhookPath, '/webhook');
+  assert.equal(config.agent.retry.maxRetries, 3);
+  assert.equal(config.agent.retry.delayMs, 10);
+  assert.equal(config.agent.maxTurns, 8);
+  assert.equal(config.agent.toolExecution, 'sequential');
+  assert.equal(config.web.home, false);
+  assert.equal(config.web.auth, false);
+  assert.equal(config.keepalive.enabled, true);
+  assert.equal(config.keepalive.intervalMs, 15_000);
+  assert.equal(config.keepalive.url, 'https://bot.example.com/healthz');
+
+  const disabled = loadConfig({ ...base, LARK_PUBLIC_URL: 'https://bot.example.com', LARK_KEEPALIVE: 'false' });
+  assert.equal(disabled.keepalive.enabled, false);
+  const defaultNoPublicUrl = loadConfig({ ...base });
+  assert.equal(defaultNoPublicUrl.keepalive.enabled, false);
+
+  assert.throws(
+    () => loadConfig({ ...base, LARK_SYSTEM_PROMPT_MODE: 'weird' }),
+    /LARK_SYSTEM_PROMPT_MODE/,
+  );
+});

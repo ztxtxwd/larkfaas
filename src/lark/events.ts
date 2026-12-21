@@ -82,14 +82,16 @@ export class LarkEventVerifier {
     }
 
     const header = payload.header;
-    if (!header?.event_type && !payload.event) {
+    if (!header?.event_type && !payload.event && !isCardActionPayload(payload)) {
       throw new LarkSignatureError('无法识别的事件体');
     }
     return {
       kind: 'event',
       payload,
       eventId: header?.event_id,
-      eventType: header?.event_type,
+      eventType:
+        header?.event_type ??
+        (isCardActionPayload(payload) ? 'card.action.trigger' : undefined),
     };
   }
 
@@ -125,6 +127,22 @@ export class LarkEventVerifier {
     decipher.setAutoPadding(true);
     return decipher.update(ciphertext, undefined, 'utf8') + decipher.final('utf8');
   }
+}
+
+
+/** 判断是否是卡片回调（新版 card.action.trigger 或旧版扁平卡片回调）。 */
+export function isCardActionPayload(payload: Record<string, unknown>): boolean {
+  const header = payload.header as Record<string, unknown> | undefined;
+  if (header?.event_type === 'card.action.trigger') return true;
+  const action = payload.action;
+  if (!action || typeof action !== 'object') return false;
+  return Boolean(
+    payload.open_message_id ||
+      payload.open_chat_id ||
+      payload.open_id ||
+      payload.user_id ||
+      payload.token,
+  );
 }
 
 function getHeader(headers: IncomingHeaders, lower: string): string | undefined {

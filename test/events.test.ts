@@ -104,3 +104,43 @@ test('plain json challenge with token', () => {
   assert.equal(verified.kind, 'challenge');
   if (verified.kind === 'challenge') assert.equal(verified.challenge, 'challenge-1');
 });
+
+test('verifies v2 card.action.trigger event and legacy flat card callback', () => {
+  const verifier = new LarkEventVerifier({
+    verificationToken: 'verify-token',
+    logger: silent,
+  });
+  const v2 = {
+    schema: '2.0',
+    header: {
+      event_id: 'evt_card',
+      event_type: 'card.action.trigger',
+      token: 'verify-token',
+    },
+    event: {
+      operator: { open_id: 'ou_user' },
+      action: { tag: 'button', value: { card_id: 'c1' } },
+      context: { open_message_id: 'om_1', open_chat_id: 'oc_1' },
+    },
+  };
+  const verified = verifier.verify(Buffer.from(JSON.stringify(v2)), {});
+  assert.equal(verified.kind, 'event');
+  if (verified.kind === 'event') {
+    assert.equal(verified.eventType, 'card.action.trigger');
+    assert.equal(verified.eventId, 'evt_card');
+  }
+
+  const legacy = {
+    token: 'verify-token',
+    open_id: 'ou_user',
+    open_message_id: 'om_old',
+    open_chat_id: 'oc_old',
+    action: { tag: 'button', value: { action: 'refresh' } },
+  };
+  const verifiedLegacy = verifier.verify(Buffer.from(JSON.stringify(legacy)), {});
+  assert.equal(verifiedLegacy.kind, 'event');
+  if (verifiedLegacy.kind === 'event') {
+    assert.equal(verifiedLegacy.eventType, 'card.action.trigger');
+    assert.equal(verifiedLegacy.payload.token, 'verify-token');
+  }
+});

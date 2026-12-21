@@ -33,7 +33,7 @@ import { detectImageMimeType, formatBytes } from '../utils/image.js';
 import type { ImageFile, ImageFileStore } from '../utils/image-store.js';
 import { errorMessage } from '../utils/async.js';
 import { Logger } from '../utils/log.js';
-import type { ReplySender } from './reply.js';
+import type { LarkReplySenderLike } from './reply.js';
 
 export interface RunContext {
   chatId: string;
@@ -43,7 +43,7 @@ export interface RunContext {
   messageId: string;
   senderOpenId?: string;
   senderName?: string;
-  replySender: ReplySender;
+  replySender?: LarkReplySenderLike;
 }
 
 export interface ToolDeps {
@@ -819,6 +819,9 @@ async function sendMessageTool(deps: ToolDeps, params: Record<string, unknown>) 
   } else if (chatId) {
     sent = await deps.lark.im.sendToChat(chatId, message);
   } else {
+    if (!context.replySender) {
+      throw new Error('当前会话没有飞书发送目标（chat_id/message_id），无法发送默认回复');
+    }
     sent = await context.replySender.sendNow(message);
   }
 
@@ -828,7 +831,7 @@ async function sendMessageTool(deps: ToolDeps, params: Record<string, unknown>) 
   )) {
     noteMediaKey(deps, match[0]);
   }
-  context.replySender.noteToolSent();
+  context.replySender?.noteToolSent();
   return textResult(
     `已发送（message_id=${sent.messageId}${sent.threadId ? `，thread_id=${sent.threadId}` : ''}）`,
     { messageId: sent.messageId, chatId: sent.chatId, threadId: sent.threadId ?? null },

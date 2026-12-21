@@ -261,7 +261,7 @@ npm run build      # 打成单文件 dist/server.cjs
 | 工程 | 说明 | 本地演示 |
 | --- | --- | --- |
 | [`examples/chatbot`](examples/chatbot/README.md) | 对话机器人：用模型对话，并理解各种飞书消息类型 | `npm run demo` |
-| [`examples/imagebot`](examples/imagebot/README.md) | 生图/提示词编译器：配方库检索、提示词编译、生图/改图、本地图片处理、ECharts→PNG/SVG | `npm run demo` |
+| [`examples/imagebot`](examples/imagebot/README.md) | 生图/提示词编译器：13 维 brief、提示词编译、生图/改图、本地图片处理、ECharts→PNG/SVG | `npm run demo` |
 
 新增自己的机器人 / 网页应用时，推荐用脚手架生成独立工程，并依赖本地 `larkfaas`：
 
@@ -862,10 +862,68 @@ runLarkBot({ configureWeb });
 ```
 
 - `configureWeb` 在内置路由之后、404 兜底之前调用；`readSession(c)` 未登录时返回 `undefined`，`session.user` 包含 `openId`、`name?`、`avatarUrl?`。模板只负责确认登录身份，业务角色和权限由你的接口自行校验。
-- `configureWeb` 还能拿到 `config`、`logger`、`webAuth`；`web` 脚手架模板的 `src/web.ts` 是完整示例（自定义 `/app` 页面和 `/api/hello`）。
-- 仓库内的默认首页 HTML 在 `src/http/home.ts`；包用户可以把自定义页面挂到 `/app` 等路径，把 `/` 保持为统一登录入口。端内免登 `/api/auth/feishu/jsapi`、浏览器回调 `/auth/feishu/callback` 和会话 Cookie 开箱即用。
+- `configureWeb` 的上下文包含 `config`、`logger`、`webAuth`、`sessions`（`SessionManager`）、`handler`、`lark`、`images`、`files`、`links?`、`tracer`、`oauth` 和 `handleWebhook(c)`（复用内置验签/去重/同步分发，可挂到自定义路径）。
+- 需要用自己的首页或登录体系时，传 `runLarkBot({ web: { home: false, auth: false } })`：`home` 也可以是 `({ c, config, webAuth, sessions }) => Response` 的自定义渲染函数；`web.auth: false` 关闭 `/auth/feishu/*` 与 `/api/auth/*`。对应环境变量为 `LARK_WEB_HOME` / `LARK_WEB_AUTH`。
+- `web` 脚手架模板的 `src/web.ts` 是完整示例（自定义 `/app` 页面和 `/api/hello`）。
 - 登录成功后写入 HttpOnly、SameSite=Lax 的 `larkfaas_session` Cookie；`/api/auth/me` 和 `/api/auth/logout` 可直接供前端调用。
 - 网页应用与机器人共享同一个飞书应用配置、端口和域名；端内打开地址由飞书后台「网页应用」主页地址决定，后端回调地址由 `LARK_PUBLIC_URL` 决定。
+
+### 通用会话 API（不经过飞书消息）
+
+`ConversationSession` 除了飞书的 `submit(InboundTurn)` 外，还提供与 channel 无关的 `submitText` / `runCustom` / `streamCustom`，复用同一套 transcript、steering、上下文裁剪、tracing 和持久化。业务工作台可以直接 `sessions.getOrCreate('web:<user>', { sessionId: 'web:...' })` 后运行：
+
+```ts
+const session = bot.sessions.getOrCreate(`web:${openId}`, { sessionId: `web:${openId}` });
+for await (const event of session.streamCustom({
+  envelope: '当前选中的画板/媒体/历史…',
+  prompt: '用户这次的要求',
+  images: [...],
+  context: { cardId: 'c1', entry: 'workbench' }, // 工具通过 ToolContext.getTurn().custom 读取
+  signal: c.req.raw.signal,
+  deliver: async (delivery) => {
+    /* 写回卡片库；不配置 deliver 时从事件流的 delivery/end 事件取 finalText */
+  },
+})) {
+  // event.type: turn_start | text_delta | status | tool_start | tool_end | delivery | end
+}
+```
+
+常用会话级配置（`startLarkBot` / `SessionManager` / `getOrCreate(key, overrides)` 均可传）：
+
+- `systemPrompt` + `systemPromptMode: 'append' | 'replace'`：`systemPrompt` 可以是字符串或按 `key` 解析的函数，`replace` 直接替换内置长提示。
+- `larkTools: false | 'all' | string[] | (tool) => boolean`：按需关闭/筛选 9 个 `lark_*` 工具。
+- `sessionTools` / `createTurnTools(toolContext, turn)`、`onTurnStart` / `onTurnEnd`：工具可拿到 `key/getMessages/lark/config/images/files/logger` 与当前轮 `TurnContext`（`chatId/messageId/sender/replySender/signal/state/emitStatus`）。`state`（`TurnState`）每轮重置，可存 `draft/pending/delivered`；校验失败时保留草稿。返回值可 `await`；也可直接在工具上设置 `executionMode: 'sequential'`，或用 `toolExecution: 'sequential'` 让整会话串行执行工具。
+- `replyMode: 'tool-only'`（或 `autoReply: false`）：工具是唯一出口，忽略最终文本自动发送；`replySenderHooks: { beforeSend, onSent }` 可在发送前改写消息（水印/游标/卡片封印）并记录已发送 `message_id`；`createReplySender` / `deliver` 可接管整个输出通道。
+- `agentOptions`：透传 pi-agent-core 的 `finishTurn` / `maxTurns` / `beforeToolCall` / `afterToolCall` / `onPayload` / `onResponse` / `prepareRequest` / `prepareNextTurn` / `steeringMode` / `followUpMode` / `thinkingBudgets` / `toolExecution` / `identity` 等；`maxTurns` 在会话层包装 `finishTurn` 实现。
+- `retry: { maxRetries, delayMs, isRetryableError, hasSideEffects, onRetry }`（或 `false` 关闭）：模型流中间错误（如 `incomplete tool_call arguments` / `stream ended without finish_reason` / `network_error`）且**未输出文本、未执行工具、未发送/交付**时回滚失败回复并整轮重试。默认最多 1 次，可用 `LARK_LLM_RETRY_MAX` / `LARK_LLM_RETRY_DELAY_MS` 调整。
+- `store?: SessionStore` + `seedContext`：`SessionStore.load/save/delete` 存取 transcript/usage/lastActiveAt（提供 `MemorySessionStore`、`FileSessionStore`，设置 `LARK_SESSION_STORE_DIR` 即启用文件持久化）；run 结束后防抖落盘，关闭前 `flushStores()`。`seedContext({ key, session, feishu?, custom? })` 在首次启动时注入历史（返回字符串作为 seed 文本，或返回 `AgentMessage[]` 直接放进 transcript）。多实例仍需按 session key 做 sticky routing（steering 队列只在内存）。
+- `traceDefaults` + 自定义轮次的 `trace` / `userId` / `tags` / `metadata`：为 web/workbench 指定 trace 名称、用户、会话、tags 与业务 metadata；`session.activeTrace` 可用于创建自定义 span。
+
+### 卡片回调与其它飞书事件
+
+`startLarkBot` / `BotHandler` 支持在 HTTP 请求内同步返回卡片回调响应（跳过异步 ACK 和消息年龄过滤，兼容新版 `card.action.trigger` 与旧版扁平回调）：
+
+```ts
+runLarkBot({
+  onCardAction: async (event) => {
+    // event.action?.value / event.openId / event.openMessageId / event.openChatId
+    return { toast: { type: 'success', content: '已刷新' }, card: { type: 'raw', data: newCard } };
+  },
+  onLarkEvent: async (payload, { eventType }) => {
+    // im.chat.member.bot.added_v1 / p2p_chat_create 等事件
+  },
+  onEvent: async (payload, { eventType }) => {
+    // 通用同步钩子：返回非 undefined 时直接作为 HTTP 响应体
+  },
+  webhookPaths: ['/webhook', '/feishu/events', '/feishu/card'],
+});
+```
+
+### 模型档案、注入与按需保活
+
+- 直接注入模型：`startLarkBot({ model: { models, model }, createModel(config, logger, env) })`，跳过 `PI_*` 解析。
+- 命名档案：`LLM_PROFILE=deepseek` + `LLM_PROFILES='{"deepseek":{"api":"openai-completions","baseUrl":"...","apiKey":"...","model":"deepseek-chat","reasoning":true,"toolChoice":"none","adapt":"deepseek"}}'`。`adapt` 支持 `deepseek` / `qwen` / `qwen-chat-template` / `openrouter`（映射到 pi-ai compat 的 `thinkingFormat`），`adapt: 'gemini'` 未显式指定 `PI_API` 时走 `google-generative-ai`。程序里仍可传 `AgentOptions.onPayload` 做动态改写。
+- 按需保活：配置 `LARK_PUBLIC_URL` 后默认开启（`LARK_KEEPALIVE=false` 关闭），存在 running session 时每 20s（`LARK_KEEPALIVE_INTERVAL_MS`）GET 自己的 `/healthz`；也可用 `LARK_KEEPALIVE_URL` 或 `runLarkBot({ keepalive: { intervalMs, url } })` 覆盖。
 
 ### 飞书后台配置
 
@@ -902,8 +960,10 @@ runLarkBot({ configureWeb });
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `PI_PROVIDER` | `custom` | `custom` / `openai` / `anthropic` / `deepseek` / `openrouter` |
-| `PI_API` | `openai-completions` | custom 时用 `openai-completions` 或 `anthropic-messages` |
+| `PI_PROVIDER` | `custom` | `custom` / `openai` / `anthropic` / `deepseek` / `openrouter` / `google` |
+| `PI_API` | `openai-completions` | custom 时用 `openai-completions` / `anthropic-messages` / `google-generative-ai` |
+| `LLM_PROFILE` / `LLM_PROFILES` | — | 命名模型档案；JSON 对象，键是档案名（字段同 `PI_*`，另支持 `toolChoice` / `adapt` / `model`） |
+| `PI_TOOL_CHOICE` | — | 简单请求默认 `toolChoice`：`auto` / `none` |
 | `PI_CONTEXT_WINDOW` | `128000` | 模型上下文窗口 |
 | `PI_MAX_TOKENS` | `8192` | 单次最大输出 |
 | `PI_REASONING` | `false` | 是否是推理模型 |
@@ -921,7 +981,7 @@ runLarkBot({ configureWeb });
 | `LARK_DOMAIN` | `https://open.feishu.cn` | 国际版 Lark 用 `https://open.larksuite.com` |
 | `LARK_ENCRYPT_KEY` | — | 强烈建议生产配置 |
 | `LARK_VERIFICATION_TOKEN` | — | 未配 Encrypt Key 时的备用校验 |
-| `LARK_WEBHOOK_PATH` | `/webhook` | 事件回调路径 |
+| `LARK_WEBHOOK_PATH` / `LARK_WEBHOOK_PATHS` | `/webhook` | 事件回调路径 / 多个等价路径（逗号分隔） |
 | `PORT` / `HOST` | `3227` / `0.0.0.0` | 监听地址 |
 | `LARK_PUBLIC_URL` | — | 对外根地址（如 `https://bot.example.com`），用于拼网页登录 OAuth 回调 |
 | `LARK_WEB_AUTH_SCOPES` | 空 | 浏览器登录申请的 scope，空格/逗号分隔；空表示只获取用户身份 |
@@ -973,6 +1033,13 @@ runLarkBot({ configureWeb });
 | `LARK_MAX_CONTEXT_CHARS` | 按 contextWindow 推算 | 上下文裁剪预算 |
 | `LARK_ALLOW_CROSS_CHAT` | `true` | 是否允许 agent 跨 chat/thread 读写 |
 | `LARK_SYSTEM_PROMPT_EXTRA` | — | 追加到系统提示末尾的业务规则 |
+| `LARK_SYSTEM_PROMPT` / `LARK_SYSTEM_PROMPT_MODE` | — / `append` | 业务系统提示；`append` 追加或 `replace` 替换内置提示 |
+| `LARK_LLM_RETRY_MAX` / `LARK_LLM_RETRY_DELAY_MS` | `1` / `500` | 无副作用失败时整轮重试次数/间隔；`LARK_LLM_RETRY=false` 关闭 |
+| `LARK_MAX_TURNS` | 不限制 | 单轮最多模型回合数 |
+| `LARK_TOOL_EXECUTION` | `parallel` | 同一 assistant 消息多工具调用：`parallel` / `sequential` |
+| `LARK_WEB_HOME` / `LARK_WEB_AUTH` | `true` | 是否注册内置首页 / OAuth 登录路由 |
+| `LARK_KEEPALIVE` / `LARK_KEEPALIVE_INTERVAL_MS` / `LARK_KEEPALIVE_URL` | 有 `LARK_PUBLIC_URL` 时为 `true` / `20000` / `${LARK_PUBLIC_URL}/healthz` | 有 running session 时按需请求自己保活 |
+| `LARK_SESSION_STORE_DIR` | — | 配置后启用文件会话持久化（transcript/usage） |
 | `LARK_INBOUND_MAX_AGE_SEC` | `60` | 入站消息最大年龄；超时的重试/积压消息直接忽略（0 关闭） |
 | `LARK_EVENT_MAX_AGE_SEC` | `600` | webhook 签名时间戳允许的偏差 |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | — | 配置后启用 Langfuse 追踪，见 [Langfuse 追踪](#langfuse-追踪) |
@@ -1029,7 +1096,7 @@ cd examples/imagebot && npm test && npm run demo
 - ReplySender 的流式预览、Markdown 卡片、工具已发送抑制、话题回复；
 - 脚手架 CLI 生成 basic / web 工程、占位符替换、非空目录保护和 `--force` 行为；
 - 独立示例工程 `examples/chatbot` 的 `npm run demo` 用 mock 飞书 + mock OpenAI SSE 跑通真实的「webhook → 解析 → agent → 模型 → 回复」链路，并逐条检查 17 种消息类型；
-- 独立示例工程 `examples/imagebot` 的 `npm test` 覆盖生图工具、提示词流程和配方检索，`npm run demo` 跑通文生图/改图四条链路。
+- 独立示例工程 `examples/imagebot` 的 `npm test` 覆盖生图工具和提示词流程，`npm run demo` 跑通文生图/改图四条链路。
 
 模板开发时还跑过两条 Node 20.19.5 的端到端冒烟（本地 mock 飞书 + mock OpenAI SSE）：
 

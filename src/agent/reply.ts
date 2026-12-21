@@ -26,13 +26,55 @@ export interface FinalizeOptions {
   aborted?: boolean;
 }
 
+/** 发送前改写消息（加水印/游标/程序卡封印）；返回 undefined 表示保持原样。 */
+export type BeforeSendHook = (
+  message: OutboundMessage,
+  context: { target: ReplyTarget; sender: ReplySenderLike; kind: ReplySendKind },
+) => OutboundMessage | undefined | void | Promise<OutboundMessage | undefined | void>;
+
+export type ReplySendKind = 'auto' | 'preview' | 'tool';
+
+/** 发送成功后的回调；可用于记录已发送消息 id、绑定卡片程序快照等。 */
+export type AfterSendHook = (
+  sent: LarkSentMessage,
+  message: OutboundMessage,
+  context: { target: ReplyTarget; sender: ReplySenderLike; kind: ReplySendKind },
+) => void | Promise<void>;
+
+export interface ReplySenderHooks {
+  beforeSend?: BeforeSendHook;
+  onSent?: AfterSendHook;
+}
+
+export interface ReplySenderOptions extends ReplySenderHooks {
+  /** false 时成为「工具是唯一出口」模式：忽略流式文本与最终自动回复，sendNow 仍可用。 */
+  autoReply?: boolean;
+}
+
+/**
+ * 会话输出通道的最小接口。飞书默认用 ReplySender，自定义 channel 可以注入实现。
+ */
+export interface ReplySenderLike {
+  onTextDelta(delta: string): void;
+  onToolStart(): void;
+  noteToolSent(): void;
+  onStatus?(message: string, data?: Record<string, unknown>): void;
+  finalize(options: FinalizeOptions): Promise<void>;
+  readonly hasSentAnything?: boolean;
+  readonly sentMessages?: LarkSentMessage[];
+}
+
+export interface LarkReplySenderLike extends ReplySenderLike {
+  sendNow(message: OutboundMessage): Promise<LarkSentMessage>;
+}
+
 /**
  * 负责把 agent 的输出送回飞书：
  * - 非流式：本轮结束一次性发送（自动选纯文本 / Markdown 卡片）；
  * - 流式：先发一条文本占位，再按节流编辑（飞书单条最多编辑 20 次，预留余量）；
  * - 工具已经发过消息时，不再自动重复发送最终文字。
  */
-export class ReplySender {
+export class ReplySender implements LarkReplySenderLike {
   private buffer = '';
   private previewMessageId?: string;
   private previewText = '';
@@ -45,6 +87,8 @@ export class ReplySender {
   private readonly sent: LarkSentMessage[] = [];
   private readonly target: ReplyTarget;
   private aliasedThreadId?: string;
+  private readonly hooks: ReplySenderHooks;
+  private readonly autoReply: boolean;
 
   constructor(
     private readonly lark: Lark,
@@ -52,8 +96,11 @@ export class ReplySender {
     target: ReplyTarget,
     private readonly logger: Logger,
     private readonly onThreadCreated?: (threadId: string, sent: LarkSentMessage) => void,
+    options: ReplySenderOptions = {},
   ) {
     this.target = target;
+    this.hooks = options;
+    this.autoReply = options.autoReply !== false;
   }
 
   get sentMessages(): LarkSentMessage[] {
@@ -70,10 +117,17 @@ export class ReplySender {
 
   /** 工具消息与自动回复共用同一套目标选择逻辑。 */
   async sendNow(message: OutboundMessage): Promise<LarkSentMessage> {
-    return this.deliver(message);
+    const sent = await this.deliver(message, 'tool');
+    if (!sent) throw new Error('beforeSend 取消了这条消息的发送');
+    return sent;
+  }
+
+  onStatus(_message: string, _data?: Record<string, unknown>): void {
+    // 默认飞书通道不展示中间状态；需要时通过会话事件/自定义 responder 处理。
   }
 
   onTextDelta(delta: string): void {
+    if (!this.autoReply) return;
     if (this.closed || !delta) return;
     this.buffer += delta;
     if (!this.config.streaming) return;
@@ -97,6 +151,7 @@ export class ReplySender {
       this.timer = undefined;
     }
     await this.chain.catch(() => undefined);
+    if (!this.autoReply) return;
 
     const { error, aborted } = options;
     let finalText = options.finalText.trim();
@@ -164,7 +219,8 @@ export class ReplySender {
       .then(async () => {
         if (this.closed && !this.previewMessageId) return;
         if (!this.previewMessageId) {
-          const sent = await this.deliver(LarkMessages.text(display));
+          const sent = await this.deliver(LarkMessages.text(display), 'preview');
+          if (!sent) return;
           this.previewMessageId = sent.messageId;
           this.previewText = display;
           return;
@@ -274,26 +330,38 @@ export class ReplySender {
     }
   }
 
-  private async deliver(message: OutboundMessage): Promise<LarkSentMessage> {
+  private async deliver(
+    message: OutboundMessage,
+    kind: ReplySendKind = 'auto',
+  ): Promise<LarkSentMessage | undefined> {
     const target = this.target;
     const isP2p = target.chatType === 'p2p';
+    let outgoing = message;
+    if (this.hooks.beforeSend) {
+      const transformed = await this.hooks.beforeSend(message, {
+        target,
+        sender: this,
+        kind,
+      });
+      if (transformed) outgoing = transformed;
+    }
     let sent: LarkSentMessage;
 
     if (isP2p && !target.threadId) {
-      sent = await this.lark.im.sendToChat(target.chatId, message);
+      sent = await this.lark.im.sendToChat(target.chatId, outgoing);
     } else if (this.sent.length > 0) {
       // 后续分片：话题内继续回复第一条；普通群聊直接发到群里，避免刷屏式引用。
       if (target.threadId || target.replyInThread) {
         sent = await this.lark.im.replyMessage(this.sent[0]!.messageId, {
-          message,
+          message: outgoing,
           replyInThread: true,
         });
       } else {
-        sent = await this.lark.im.sendToChat(target.chatId, message);
+        sent = await this.lark.im.sendToChat(target.chatId, outgoing);
       }
     } else {
       sent = await this.lark.im.replyMessage(target.messageId, {
-        message,
+        message: outgoing,
         replyInThread: target.replyInThread,
       });
     }
@@ -320,6 +388,13 @@ export class ReplySender {
         messageId: sent.messageId,
       });
       this.onThreadCreated?.(sent.threadId, sent);
+    }
+    if (this.hooks.onSent) {
+      try {
+        await this.hooks.onSent(sent, outgoing, { target, sender: this, kind });
+      } catch (error) {
+        this.logger.warn('onSent hook failed', { error: errorMessage(error) });
+      }
     }
     return sent;
   }

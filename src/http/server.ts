@@ -9,11 +9,43 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Config } from '../config.js';
 import type { BotHandler } from '../bot/handler.js';
 import type { SessionManager } from '../agent/manager.js';
+import type { Lark } from '../lark/index.js';
+import type { LinkService } from '../links/index.js';
+import type { LangfuseTracer } from '../tracing/langfuse.js';
+import type { UserOAuthService } from '../oauth/index.js';
+import type { FileFileStore } from '../utils/file-store.js';
+import type { ImageFileStore } from '../utils/image-store.js';
 import { LarkEventVerifier, LarkSignatureError } from '../lark/events.js';
 import { FeishuWebAuth, WEB_CALLBACK_PATH, type WebSession } from '../oauth/web.js';
 import { errorMessage, TtlSet } from '../utils/async.js';
 import { Logger } from '../utils/log.js';
 import { renderHomePage } from './home.js';
+
+/** 自定义首页渲染器；返回 Response。 */
+export type WebHomePage = (context: WebHomeContext) => Response | Promise<Response>;
+
+export interface WebHomeContext {
+  c: Context;
+  config: Config;
+  logger: Logger;
+  webAuth: FeishuWebAuth;
+  sessions: SessionManager;
+  handler: BotHandler;
+  readSession(c: Context): WebSession | undefined;
+  lark?: Lark;
+  images?: ImageFileStore;
+  files?: FileFileStore;
+  links?: LinkService;
+  tracer?: LangfuseTracer;
+  oauth?: UserOAuthService;
+}
+
+export interface WebServerOptions {
+  /** 内置首页：true 默认；false 关闭（可由 configureWeb 自己注册 GET /）；函数自定义渲染。 */
+  home?: boolean | WebHomePage;
+  /** 内置 OAuth 登录路由：false 关闭，由 configureWeb 接管。 */
+  auth?: boolean;
+}
 
 /** 扩展网页应用路由时拿到的上下文。 */
 export interface WebAppContext {
@@ -22,6 +54,16 @@ export interface WebAppContext {
   webAuth: FeishuWebAuth;
   /** 读取当前请求的登录用户；未登录返回 undefined。 */
   readSession(c: Context): WebSession | undefined;
+  sessions: SessionManager;
+  handler: BotHandler;
+  lark?: Lark;
+  images?: ImageFileStore;
+  files?: FileFileStore;
+  links?: LinkService;
+  tracer?: LangfuseTracer;
+  oauth?: UserOAuthService;
+  /** 复用内置 webhook 的验签 + 去重 + 同步/异步分发（可在自定义路径挂载）。 */
+  handleWebhook(c: Context): Promise<Response>;
 }
 
 /**
@@ -39,6 +81,15 @@ export interface AppServerOptions {
   sessions: SessionManager;
   logger: Logger;
   modelDisplay: string;
+  /** 可选：注入给网页应用的业务依赖（旧的调用方可以不传）。 */
+  lark?: Lark;
+  images?: ImageFileStore;
+  files?: FileFileStore;
+  links?: LinkService;
+  tracer?: LangfuseTracer;
+  oauth?: UserOAuthService;
+  /** 覆盖内置首页/OAuth 登录路由。 */
+  web?: WebServerOptions;
   /** 可选：追加网页应用页面/API。 */
   configureWeb?: ConfigureWeb;
 }
@@ -131,36 +182,62 @@ export function createAppServer(options: AppServerOptions): AppServer {
   app.get('/healthz', health);
   app.get('/health', health);
 
-  app.get('/', (c) => {
-    const session = readSession(c, webAuth);
-    const errorCode = c.req.query('auth_error');
-    const error = errorCode ? AUTH_ERROR_MESSAGES[errorCode] : undefined;
-    c.header('cache-control', 'no-store');
-    c.header('x-content-type-options', 'nosniff');
-    c.header('referrer-policy', 'same-origin');
-    // 只限制被任意站点 iframe；不限制脚本，避免影响 JSSDK 动态加载。
-    c.header(
-      'content-security-policy',
-      "frame-ancestors 'self' https://*.feishu.cn https://feishu.cn https://*.larksuite.com https://larksuite.com https://*.feishu.net",
-    );
-    return c.html(
-      renderHomePage({
-        appId: config.oauth.appId,
-        jssdkUrl,
-        authenticated: Boolean(session),
-        ...(session ? { user: session.user } : {}),
-        ...(error ? { error } : {}),
-        autoLogin: !session && !error,
-        paths: {
-          jsapi: JSAPI_PATH,
-          login: LOGIN_PATH,
-          logout: LOGOUT_PATH,
-          home: '/',
-        },
-      }),
-    );
-  });
+  const webOptions =
+    options.web ?? (config.web as WebServerOptions | undefined) ?? {};
+  const homeOption = webOptions.home ?? true;
+  const authEnabled = webOptions.auth ?? true;
+  const webContext: WebHomeContext = {
+    c: undefined as never,
+    config,
+    logger,
+    webAuth,
+    sessions,
+    handler: options.handler,
+    readSession: (c) => readSession(c, webAuth),
+    ...(options.lark ? { lark: options.lark } : {}),
+    ...(options.images ? { images: options.images } : {}),
+    ...(options.files ? { files: options.files } : {}),
+    ...(options.links ? { links: options.links } : {}),
+    ...(options.tracer ? { tracer: options.tracer } : {}),
+    ...(options.oauth ? { oauth: options.oauth } : {}),
+  };
 
+  if (homeOption !== false) {
+    app.get('/', async (c) => {
+      if (typeof homeOption === 'function') {
+        return homeOption({ ...webContext, c });
+      }
+      const session = readSession(c, webAuth);
+      const errorCode = c.req.query('auth_error');
+      const error = errorCode ? AUTH_ERROR_MESSAGES[errorCode] : undefined;
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('referrer-policy', 'same-origin');
+      // 只限制被任意站点 iframe；不限制脚本，避免影响 JSSDK 动态加载。
+      c.header(
+        'content-security-policy',
+        "frame-ancestors 'self' https://*.feishu.cn https://feishu.cn https://*.larksuite.com https://larksuite.com https://*.feishu.net",
+      );
+      return c.html(
+        renderHomePage({
+          appId: config.oauth.appId,
+          jssdkUrl,
+          authenticated: Boolean(session),
+          ...(session ? { user: session.user } : {}),
+          ...(error ? { error } : {}),
+          autoLogin: !session && !error,
+          paths: {
+            jsapi: JSAPI_PATH,
+            login: LOGIN_PATH,
+            logout: LOGOUT_PATH,
+            home: '/',
+          },
+        }),
+      );
+    });
+  }
+
+  if (authEnabled) {
   app.get(LOGIN_PATH, (c) => {
     const redirectUri = webAuth.callbackUrl(requestOrigin(c, config.lark.publicUrl));
     const state = webAuth.createState(redirectUri);
@@ -280,23 +357,35 @@ export function createAppServer(options: AppServerOptions): AppServer {
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
     return json(c, 200, { ok: true });
   });
+  }
 
-  app.post(
-    config.lark.webhookPath,
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) => json(c, 413, { code: 413, msg: 'request body too large' }),
-    }),
-    (c) => handleWebhook(c, options, dedupe),
-  );
-  app.on(
-    ['GET', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
-    config.lark.webhookPath,
-    (c) => {
-      c.header('allow', 'POST');
-      return json(c, 405, { code: 405, msg: 'method not allowed' });
-    },
-  );
+  const webhookDeps: WebhookDependencies = {
+    verifier: options.verifier,
+    handler: options.handler,
+    logger,
+  };
+  const webhookPaths =
+    config.lark.webhookPaths && config.lark.webhookPaths.length > 0
+      ? config.lark.webhookPaths
+      : [config.lark.webhookPath];
+  for (const webhookPath of webhookPaths) {
+    app.post(
+      webhookPath,
+      bodyLimit({
+        maxSize: MAX_BODY_BYTES,
+        onError: (c) => json(c, 413, { code: 413, msg: 'request body too large' }),
+      }),
+      (c) => handleWebhook(c, webhookDeps, dedupe),
+    );
+    app.on(
+      ['GET', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
+      webhookPath,
+      (c) => {
+        c.header('allow', 'POST');
+        return json(c, 405, { code: 405, msg: 'method not allowed' });
+      },
+    );
+  }
 
   app.notFound((c) => json(c, 404, { code: 404, msg: 'not found' }));
 
@@ -306,6 +395,15 @@ export function createAppServer(options: AppServerOptions): AppServer {
     logger,
     webAuth,
     readSession: (c) => readSession(c, webAuth),
+    sessions,
+    handler: options.handler,
+    ...(options.lark ? { lark: options.lark } : {}),
+    ...(options.images ? { images: options.images } : {}),
+    ...(options.files ? { files: options.files } : {}),
+    ...(options.links ? { links: options.links } : {}),
+    ...(options.tracer ? { tracer: options.tracer } : {}),
+    ...(options.oauth ? { oauth: options.oauth } : {}),
+    handleWebhook: (c) => handleWebhook(c, webhookDeps, dedupe),
   });
 
   // Hono 只负责路由，HTTP server 的监听/超时/关闭仍由 app.ts 控制。
@@ -327,9 +425,24 @@ export function createAppServer(options: AppServerOptions): AppServer {
   };
 }
 
-async function handleWebhook(
+export interface WebhookDependencies {
+  verifier: LarkEventVerifier;
+  handler: BotHandler;
+  logger: Logger;
+}
+
+/** 创建一个绑定验签/去重状态的 webhook handler，便于在自定义路径复用。 */
+export function createWebhookHandler(
+  options: WebhookDependencies,
+  dedupe?: TtlSet<string>,
+): (c: Context) => Promise<Response> {
+  const store = dedupe ?? new TtlSet<string>(10 * 60 * 1000, 20_000);
+  return (c) => handleWebhook(c, options, store);
+}
+
+export async function handleWebhook(
   c: Context,
-  options: AppServerOptions,
+  options: WebhookDependencies,
   dedupe: TtlSet<string>,
 ): Promise<Response> {
   const { verifier, handler, logger } = options;
@@ -368,6 +481,20 @@ async function handleWebhook(
   const payload = verified.payload;
   const eventId = verified.eventId;
   const eventType = verified.eventType;
+
+  // 卡片回调等同步事件：在当前 HTTP 请求内执行并直接返回响应体，不进异步 ACK/去重。
+  const syncHandler = handler as Partial<Pick<BotHandler, 'handleSyncEvent'>>;
+  if (typeof syncHandler.handleSyncEvent === 'function') {
+    const sync = await syncHandler.handleSyncEvent(payload);
+    if (sync.handled) {
+      logger.info('sync event handled', {
+        eventId: eventId ?? null,
+        eventType: eventType ?? null,
+      });
+      return respondSyncResult(c, sync.result);
+    }
+  }
+
   const messageId = readMessageId(payload);
   const eventKey = eventId
     ? `event:${eventId}`
@@ -398,6 +525,20 @@ async function handleWebhook(
     messageId: messageId ?? null,
   });
   return json(c, 200, { code: 0 });
+}
+
+function respondSyncResult(c: Context, result: unknown): Response {
+  if (result instanceof Response) return result;
+  if (result === undefined || result === null) return json(c, 200, {});
+  if (typeof result === 'string') {
+    c.header('cache-control', 'no-store');
+    return c.text(result, 200);
+  }
+  if (typeof result === 'object') {
+    c.header('cache-control', 'no-store');
+    return c.json(result as Record<string, unknown>, 200);
+  }
+  return json(c, 200, { data: result });
 }
 
 function readMessageId(payload: Record<string, unknown>): string | undefined {

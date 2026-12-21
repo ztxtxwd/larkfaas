@@ -276,10 +276,7 @@ test('ack reaction falls back to emoji cleanup when reaction_id is unavailable',
   assert.equal(events.some((event) => event.startsWith('removeId:')), false);
 });
 
-test('session manager hard-bounds session count even when all sessions are running', async () => {
-  const { session: _unused, events } = setup();
-  void _unused;
-  void events;
+test('session manager never evicts running sessions; idle sessions still get evicted', async () => {
   const config = loadConfig({ ...env, LARK_MAX_SESSIONS: '1' });
   const model = {
     id: 'test-model',
@@ -292,7 +289,7 @@ test('session manager hard-bounds session count even when all sessions are runni
     maxTokens: 8192,
     reasoning: false,
   } as unknown as Model<Api>;
-  // 永不结束的流：会话保持 running，用来验证「全部都在跑」时上限仍成立。
+  // 永不结束的流：会话保持 running，用来验证 running 会话不会被淘汰。
   const hangingStream = createAssistantMessageEventStream();
   const models = { streamSimple: () => hangingStream } as unknown as Models;
   const lark = {
@@ -324,9 +321,20 @@ test('session manager hard-bounds session count even when all sessions are runni
   a.submit(turn('om_a'));
   assert.equal(a.isRunning, true);
   const b = manager.getOrCreate('oc_b');
-  assert.equal(manager.stats().sessions, 1);
-  assert.equal(manager.get('oc_a'), undefined);
+  // 两个都在运行：允许短时超过上限，绝不中止正在跑的会话。
+  assert.equal(manager.stats().sessions, 2);
+  assert.equal(manager.get('oc_a'), a);
   assert.equal(manager.get('oc_b'), b);
+
+  // 让 oc_a 变空闲后，新建会话应淘汰最久没活动的空闲会话。
+  config.lark.sessionTtlMs = 1;
+  a.lastActiveAt = Date.now() - 10_000;
+  a.dispose();
+  manager.delete('oc_a');
+  manager.getOrCreate('oc_a');
+  const c = manager.getOrCreate('oc_c');
+  assert.equal(manager.stats().sessions, 1);
+  assert.equal(manager.get('oc_c'), c);
   manager.disposeAll();
 });
 

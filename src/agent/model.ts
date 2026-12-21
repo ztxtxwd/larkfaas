@@ -8,10 +8,12 @@ import {
 } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
+import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
+import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import type { ModelConfig } from '../config.js';
 import { Logger } from '../utils/log.js';
 
@@ -20,6 +22,14 @@ export interface ResolvedModel {
   model: Model<Api>;
   providerId: string;
   display: string;
+}
+
+/** 直接注入已构造好的模型/模型集合（跳过 env 模型配置）。 */
+export interface InjectedModel {
+  models: Models;
+  model: Model<Api>;
+  providerId?: string;
+  display?: string;
 }
 
 /**
@@ -53,7 +63,9 @@ export function createAgentModel(config: ModelConfig, logger: Logger): ResolvedM
       api:
         config.api === 'anthropic-messages'
           ? anthropicMessagesApi()
-          : openAICompletionsApi(),
+          : config.api === 'google-generative-ai'
+            ? googleGenerativeAIApi()
+            : openAICompletionsApi(),
     });
     models.setProvider(provider);
     const model = models.getModel('custom', config.modelId);
@@ -132,10 +144,10 @@ function buildCustomModel(config: ModelConfig): Model<Api> {
     contextWindow: config.contextWindow,
     maxTokens: config.maxTokens,
   };
-  if (config.api === 'anthropic-messages') {
+  if (config.api === 'anthropic-messages' || config.api === 'google-generative-ai') {
     return {
       ...base,
-      api: 'anthropic-messages',
+      api: config.api,
       ...(config.compat ? { compat: config.compat as never } : {}),
     };
   }
@@ -179,6 +191,13 @@ function createPresetProvider(config: ModelConfig): {
       const provider = openrouterProvider();
       return {
         id: 'openrouter',
+        provider: withApiKeyOverride(provider, config.apiKey) as Provider<Api>,
+      };
+    }
+    case 'google': {
+      const provider = googleProvider();
+      return {
+        id: 'google',
         provider: withApiKeyOverride(provider, config.apiKey) as Provider<Api>,
       };
     }

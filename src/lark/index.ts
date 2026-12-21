@@ -73,6 +73,6 @@ export type {
   UploadedImage,
 } from './media.js';
 export type { ParsedContent, ParsedMention, ParsedImageRef, ParsedFileRef, ParsedAttachment, ResolvedMentions } from './message.js';
-export { LarkEventVerifier, LarkSignatureError } from './events.js';
+export { LarkEventVerifier, LarkSignatureError, isCardActionPayload } from './events.js';
 export type { VerifiedLarkRequest, IncomingHeaders } from './events.js';
 export type * from './types.js';

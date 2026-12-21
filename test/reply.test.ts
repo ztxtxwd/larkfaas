@@ -155,3 +155,46 @@ test('auto format renders markdown as card', async () => {
   const card = fake.sent[0]?.message.content as { schema?: string };
   assert.equal(card.schema, '2.0');
 });
+
+test('tool-only mode does not stream or auto-send final text but sendNow still works', async () => {
+  const fake = fakeLark();
+  const sender = new ReplySender(
+    fake.lark,
+    config({ streaming: true, streamIntervalMs: 5, streamMinChars: 1, replyFormat: 'text' }),
+    p2pTarget,
+    silent,
+    undefined,
+    { autoReply: false },
+  );
+  sender.onTextDelta('不应出现的预览');
+  await sleep(30);
+  await sender.finalize({ finalText: '不应自动发送的最终文本' });
+  assert.equal(fake.calls.length, 0);
+  const sent = await sender.sendNow({ msgType: 'text', content: { text: '工具发送' } });
+  assert.equal(sent.messageId, 'om_send_1');
+  assert.equal(fake.sent.length, 1);
+});
+
+test('beforeSend transforms messages and onSent observes delivered ids', async () => {
+  const fake = fakeLark();
+  const seen: Array<{ kind: string; text: string }> = [];
+  const sender = new ReplySender(fake.lark, config({ replyFormat: 'text' }), p2pTarget, silent, undefined, {
+    beforeSend: (message, context) => {
+      if (message.msgType === 'text') {
+        const text = (message.content as { text?: string }).text ?? '';
+        return { ...message, content: { text: `${text}\n\n(cursor=42)` } };
+      }
+      return message;
+    },
+    onSent: (sent, message, context) => {
+      const text = (message.content as { text?: string }).text ?? '';
+      seen.push({ kind: context.kind, text: `${sent.messageId}:${text}` });
+    },
+  });
+  await sender.finalize({ finalText: '正文' });
+  assert.match(seen[0]?.text ?? '', /om_send_1:正文\n\n\(cursor=42\)/);
+  assert.equal(seen[0]?.kind, 'auto');
+  await sender.sendNow({ msgType: 'text', content: { text: '工具消息' } });
+  assert.equal(seen[1]?.kind, 'tool');
+  assert.match(seen[1]?.text ?? '', /\(cursor=42\)/);
+});
