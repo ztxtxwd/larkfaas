@@ -1,6 +1,6 @@
 {
   "name": "larkfaas",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": false,
   "description": "飞书机器人 + 飞书网页应用框架：Node 24 (CJS) + @earendil-works/pi-agent-core + Hono",
   "license": "UNLICENSED",
