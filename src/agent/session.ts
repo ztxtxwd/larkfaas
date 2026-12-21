@@ -701,6 +701,15 @@ export class ConversationSession {
       if (record.stopReason === 'error') {
         return new Error(record.errorMessage || '模型调用失败');
       }
+      if (record.stopReason === 'length') {
+        // 撞到 max_tokens 时没有正常结束（常见于纯输出、无工具调用），
+        // 按失败处理，避免用户看到「没反应」。
+        const limit = this.options.config.model.maxTokens;
+        return new Error(
+          record.errorMessage ||
+            `模型输出达到 max_tokens 上限（max_tokens=${limit}，可调大 PI_MAX_TOKENS），回复被截断`,
+        );
+      }
       return undefined;
     }
     return undefined;
@@ -720,9 +729,9 @@ export class ConversationSession {
   /**
    * 移除本轮所有入站消息上的「思考中」表情。
    *
-   * 先等添加请求落定，再按 emoji 类型列出并删除机器人自己的表情：
-   * 即使添加时拿到/记录的 reaction_id 丢失（超时、进程重启、重复添加），
-   * 也能把残留的「思考中」一起清掉。只删 operator 是本应用的表情。
+   * 先等添加请求落定；优先用 addReaction 返回的 reaction_id 直接删除
+   * （只需要 write_only 权限），拿不到或删除失败时再回退到 list + emoji 过滤，
+   * 这样没有 reactions:read 权限的应用也能清掉思考中表情。
    */
   private async clearAckReactions(): Promise<void> {
     const acks = this.pendingAcks.splice(0);
@@ -730,12 +739,13 @@ export class ConversationSession {
     const emoji = this.options.config.lark.ackReaction;
     await Promise.all(
       acks.map(async (ack) => {
-        await ack.reaction.catch(() => undefined);
+        const reactionId = await ack.reaction.catch(() => undefined);
         if (!emoji) return;
         try {
-          const removed = await this.options.lark.im.removeReactionByEmoji(
+          const removed = await this.options.lark.im.removeOwnReaction(
             ack.messageId,
             emoji,
+            reactionId,
           );
           if (removed > 0) {
             this.logger.debug('ack reaction cleared', { messageId: ack.messageId, removed });
@@ -802,8 +812,13 @@ export class ConversationSession {
         generation.end({
           output: serializeAssistantMessage(message, this.traceMaxChars),
           usage: toLangfuseUsage(message.usage),
-          ...(stopReason === 'error'
-            ? { level: 'ERROR' as const, statusMessage: modelError ?? 'model error' }
+          ...(stopReason === 'error' || stopReason === 'length'
+            ? {
+                level: 'ERROR' as const,
+                statusMessage:
+                  modelError ??
+                  (stopReason === 'length' ? 'max_tokens limit reached' : 'model error'),
+              }
             : stopReason === 'aborted'
               ? { level: 'WARNING' as const, statusMessage: 'aborted' }
               : {}),

@@ -125,7 +125,12 @@ function setup(
   } = {},
 ) {
   const downloads: Array<{ messageId: string; fileKey: string; type: string }> = [];
-  const reactions: Array<{ action: 'add' | 'remove'; messageId: string; emoji: string }> = [];
+  const reactions: Array<{
+    action: 'add' | 'remove';
+    messageId: string;
+    emoji: string;
+    reactionId?: string;
+  }> = [];
   const lark = {
     appId: 'cli_test',
     bot: { getInfo: async () => ({ appName: 'test-bot', openId: 'ou_bot' }) },
@@ -138,6 +143,15 @@ function setup(
       addReaction: async (messageId: string, emoji: string) => {
         reactions.push({ action: 'add', messageId, emoji });
         return 'rx_1';
+      },
+      removeOwnReaction: async (messageId: string, emoji: string, reactionId?: string) => {
+        reactions.push({
+          action: 'remove',
+          messageId,
+          emoji,
+          ...(reactionId ? { reactionId } : {}),
+        });
+        return 1;
       },
       removeReactionByEmoji: async (messageId: string, emoji: string) => {
         reactions.push({ action: 'remove', messageId, emoji });
@@ -280,7 +294,7 @@ test('command messages clear the THINKING reaction immediately', async () => {
   assert.equal(submitted(), undefined);
   assert.deepEqual(reactions, [
     { action: 'add', messageId: 'om_cmd_1', emoji: 'THINKING' },
-    { action: 'remove', messageId: 'om_cmd_1', emoji: 'THINKING' },
+    { action: 'remove', messageId: 'om_cmd_1', emoji: 'THINKING', reactionId: 'rx_1' },
   ]);
 });
 

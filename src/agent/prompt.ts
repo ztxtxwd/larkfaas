@@ -16,16 +16,14 @@ export interface PromptContext {
  */
 export function buildSystemPrompt(options: PromptContext): string {
   const { lark, botName } = options;
-  // 完成表情不再由系统自动添加，而是把「什么时候加」交给模型判断。
+  // 完成表情不再由系统自动添加，而是把「什么时候加」交给模型判断；
+  // 配置为 none/off 时完全省略这段提示，不注入任何完成表情相关内容。
   const doneReactionNote = lark.doneReaction
     ? `【完成表情】
 - 系统不会在每轮结束时自动加完成表情。只有当你判断这轮任务确实完成、且一个完成表情能帮用户快速确认结果时，才调用 lark_add_reaction 给当前用户消息加「${lark.doneReaction}」（emoji_type=${lark.doneReaction}）。日常闲聊、简单问答不需要，更不要每轮都加。
 
 `
-    : `【完成表情】
-- 系统不会自动加完成表情，也不要主动添加完成类表情。
-
-`;
+    : '';
   const base = `你是「${botName}」，一个运行在飞书里的 AI 助手。你通过飞书与用户对话，可以读取聊天记录、发送消息、添加表情回复。
 
 【回复方式】
@@ -110,7 +108,17 @@ export function buildUserEnvelope(input: BuildUserEnvelopeInput): string {
   if (message.threadId) lines.push(`thread: 话题 (thread_id=${message.threadId})`);
   lines.push(`message_id: ${message.messageId}`);
   if (message.parentId) lines.push(`reply_to: ${message.parentId}`);
-  if (input.senderName) lines.push(`sender: ${input.senderName}`);
+  const senderOpenId =
+    message.sender.senderType === 'user' &&
+    message.sender.idType === 'open_id' &&
+    message.sender.id
+      ? message.sender.id
+      : undefined;
+  if (input.senderName) {
+    lines.push(`sender: ${input.senderName}${senderOpenId ? ` (open_id=${senderOpenId})` : ''}`);
+  } else if (senderOpenId) {
+    lines.push(`sender: (open_id=${senderOpenId})`);
+  }
   lines.push(`chat_type: ${message.chatType ?? 'unknown'}`);
   const mentionLine = formatMentions(parsed.mentions);
   if (mentionLine) lines.push(`mentions: ${mentionLine}`);

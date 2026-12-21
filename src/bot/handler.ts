@@ -296,14 +296,14 @@ export class BotHandler {
     return { messageId, reaction };
   }
 
-  /** 按 emoji 类型清掉本条消息上机器人自己的 ack 表情（未进入 agent 的消息用）。 */
+  /** 清掉本条消息上机器人自己的 ack 表情（未进入 agent 的消息用）。 */
   private async clearAckReaction(ack: AckReactionHandle | undefined): Promise<void> {
     if (!ack) return;
     const emoji = this.options.config.lark.ackReaction;
     if (!emoji) return;
-    await ack.reaction.catch(() => undefined);
+    const reactionId = await ack.reaction.catch(() => undefined);
     try {
-      await this.options.lark.im.removeReactionByEmoji(ack.messageId, emoji);
+      await this.options.lark.im.removeOwnReaction(ack.messageId, emoji, reactionId);
     } catch (error) {
       this.logger.debug('clear ack reaction failed', {
         messageId: ack.messageId,

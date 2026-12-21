@@ -139,6 +139,22 @@ test('reaction add and remove-by-emoji', async () => {
   assert.ok(del);
 });
 
+test('removeOwnReaction deletes by reaction_id without listing reactions', async () => {
+  const { calls, im } = setup();
+  const removed = await im.removeOwnReaction('om_1', 'OnIt', 'rx_1');
+  assert.equal(removed, 1);
+  assert.ok(calls.find((c) => c.method === 'DELETE' && c.url.includes('/reactions/rx_1')));
+  assert.equal(calls.some((c) => c.method === 'GET' && c.url.includes('/reactions')), false);
+});
+
+test('removeOwnReaction falls back to list + emoji when reaction_id is missing', async () => {
+  const { calls, im } = setup();
+  const removed = await im.removeOwnReaction('om_1', 'OnIt');
+  assert.equal(removed, 1);
+  assert.ok(calls.find((c) => c.method === 'GET' && c.url.includes('/reactions')));
+  assert.ok(calls.find((c) => c.method === 'DELETE' && c.url.includes('/reactions/rx_1')));
+});
+
 test('pagination stops when page_token repeats instead of looping forever', async () => {
   let reactionLists = 0;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {

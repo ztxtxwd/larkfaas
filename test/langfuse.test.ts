@@ -41,7 +41,10 @@ interface OtlpSpan {
 interface OtlpPayload {
   resourceSpans: Array<{
     resource: { attributes: OtlpAttribute[] };
-    scopeSpans: Array<{ spans: OtlpSpan[] }>;
+    scopeSpans: Array<{
+      scope?: { name?: string; version?: string };
+      spans: OtlpSpan[];
+    }>;
   }>;
 }
 
@@ -135,6 +138,10 @@ test('exports trace, generation and tool span as OTLP JSON', async () => {
   assert.equal(resourceAttrs['service.name'], 'larkfaas-test');
   assert.equal(resourceAttrs['service.version'], '9.9.9');
 
+  const scope = resource.scopeSpans[0]?.scope;
+  assert.equal(scope?.name, 'langfuse-sdk-larkfaas');
+  assert.equal(scope?.version, '0.1.3');
+
   const spans = resource.scopeSpans[0]?.spans ?? [];
   assert.equal(spans.length, 3);
   const [root, gen, toolSpan] = spans;
@@ -163,7 +170,12 @@ test('exports trace, generation and tool span as OTLP JSON', async () => {
   const genAttrs = attrs(gen);
   assert.equal(genAttrs['langfuse.observation.type'], 'generation');
   assert.equal(genAttrs['langfuse.observation.model.name'], 'deepseek-v4.1-flash');
-  assert.ok(genAttrs['langfuse.observation.completion_start_time']);
+  // Langfuse 3.x 会 JSON.parse 这个属性，所以必须是带引号的 JSON 字符串。
+  const completionStart = JSON.parse(
+    genAttrs['langfuse.observation.completion_start_time'] ?? 'null',
+  );
+  assert.equal(typeof completionStart, 'string');
+  assert.match(completionStart, /^\d{4}-\d{2}-\d{2}T.*Z$/);
   const usage = JSON.parse(genAttrs['langfuse.observation.usage_details'] ?? '{}');
   assert.deepEqual(usage, {
     input: 10,

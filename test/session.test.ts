@@ -25,11 +25,15 @@ const env = {
   LOG_LEVEL: 'error',
 };
 
-function replyStream(text: string) {
+function replyStream(
+  text: string,
+  options: { stopReason?: AssistantMessage['stopReason'] } = {},
+) {
   const stream = createAssistantMessageEventStream();
+  const stopReason = options.stopReason ?? 'stop';
   const message: AssistantMessage = {
     role: 'assistant',
-    content: [{ type: 'text', text }],
+    content: text ? [{ type: 'text', text }] : [],
     api: 'openai-completions',
     provider: 'test',
     model: 'test-model',
@@ -41,15 +45,25 @@ function replyStream(text: string) {
       totalTokens: 2,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
-    stopReason: 'stop',
+    stopReason,
     timestamp: Date.now(),
   };
   queueMicrotask(() => {
     stream.push({ type: 'start', partial: message });
-    stream.push({ type: 'text_start', contentIndex: 0, partial: message });
-    stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: message });
-    stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message });
-    stream.push({ type: 'done', reason: 'stop', message });
+    if (text) {
+      stream.push({ type: 'text_start', contentIndex: 0, partial: message });
+      stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: message });
+      stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message });
+    }
+    if (stopReason === 'error' || stopReason === 'aborted') {
+      stream.push({ type: 'error', reason: stopReason, error: message });
+    } else {
+      stream.push({
+        type: 'done',
+        reason: stopReason as 'stop' | 'length' | 'toolUse' | 'deferred',
+        message,
+      });
+    }
     stream.end(message);
   });
   return stream;
@@ -72,7 +86,13 @@ function ackFor(messageId: string): AckReactionHandle {
   return { messageId, reaction: Promise.resolve(`rx_${messageId}`) };
 }
 
-function setup(options: { tracer?: LangfuseTracer; reply?: string } = {}) {
+function setup(
+  options: {
+    tracer?: LangfuseTracer;
+    reply?: string;
+    stopReason?: AssistantMessage['stopReason'];
+  } = {},
+) {
   const events: string[] = [];
   const lark = {
     appId: 'cli_test',
@@ -91,8 +111,16 @@ function setup(options: { tracer?: LangfuseTracer; reply?: string } = {}) {
         events.push(`add:${messageId}:${emoji}`);
         return `rx_${messageId}`;
       },
+      removeOwnReaction: async (messageId: string, emoji: string, reactionId?: string) => {
+        if (reactionId) {
+          events.push(`removeId:${messageId}:${reactionId}`);
+          return 1;
+        }
+        events.push(`removeEmoji:${messageId}:${emoji}`);
+        return 1;
+      },
       removeReactionByEmoji: async (messageId: string, emoji: string) => {
-        events.push(`remove:${messageId}:${emoji}`);
+        events.push(`removeEmoji:${messageId}:${emoji}`);
         return 1;
       },
     },
@@ -112,7 +140,10 @@ function setup(options: { tracer?: LangfuseTracer; reply?: string } = {}) {
     reasoning: false,
   } as unknown as Model<Api>;
   const models = {
-    streamSimple: () => replyStream(options.reply ?? '好的'),
+    streamSimple: () =>
+      replyStream(options.reply ?? '好的', {
+        ...(options.stopReason ? { stopReason: options.stopReason } : {}),
+      }),
   } as unknown as Models;
 
   const session = new ConversationSession({
@@ -150,10 +181,10 @@ test('agent run clears thinking reactions from every message it processed', asyn
   session.submit(turn('om_2'));
   await session.waitForIdle();
 
-  assert.ok(events.includes('remove:om_1:THINKING'));
-  assert.ok(events.includes('remove:om_2:THINKING'));
-  assert.ok(events.indexOf('reply') < events.indexOf('remove:om_1:THINKING'));
-  assert.ok(events.indexOf('reply') < events.indexOf('remove:om_2:THINKING'));
+  assert.ok(events.includes('removeId:om_1:rx_om_1'));
+  assert.ok(events.includes('removeId:om_2:rx_om_2'));
+  assert.ok(events.indexOf('reply') < events.indexOf('removeId:om_1:rx_om_1'));
+  assert.ok(events.indexOf('reply') < events.indexOf('removeId:om_2:rx_om_2'));
   // 成功完成时不再自动加 DONE；是否加由模型按提示词自行决定。
   assert.equal(events.some((event) => event.startsWith('add:')), false);
 });
@@ -231,8 +262,18 @@ test('message arriving after /stop during teardown is still processed and its ac
   session.submit(turn('om_2'));
   await session.waitForIdle();
 
-  assert.ok(events.includes('remove:om_1:THINKING'));
-  assert.ok(events.includes('remove:om_2:THINKING'));
+  assert.ok(events.includes('removeId:om_1:rx_om_1'));
+  assert.ok(events.includes('removeId:om_2:rx_om_2'));
+});
+
+test('ack reaction falls back to emoji cleanup when reaction_id is unavailable', async () => {
+  const { session, events } = setup();
+  const t = turn('om_no_id');
+  session.submit({ ...t, ack: { messageId: 'om_no_id', reaction: Promise.resolve(undefined) } });
+  await session.waitForIdle();
+
+  assert.ok(events.includes('removeEmoji:om_no_id:THINKING'));
+  assert.equal(events.some((event) => event.startsWith('removeId:')), false);
 });
 
 test('session manager hard-bounds session count even when all sessions are running', async () => {
@@ -262,6 +303,7 @@ test('session manager hard-bounds session count even when all sessions are runni
       sendToChat: async (chatId: string) => ({ messageId: 'om_reply', chatId }),
       replyMessage: async () => ({ messageId: 'om_reply', chatId: 'oc_test' }),
       addReaction: async () => 'rx',
+      removeOwnReaction: async () => 1,
       removeReactionByEmoji: async () => 1,
     },
     contact: { getUserNames: async () => new Map() },
@@ -301,7 +343,17 @@ test('failed run still clears thinking reactions', async () => {
   assert.equal(session.stop(), true);
   await session.waitForIdle();
 
-  assert.ok(events.includes('remove:om_fail:THINKING'));
+  assert.ok(events.includes('removeId:om_fail:rx_om_fail'));
   // 停止仍然自动加状态表情（默认 LARK_STOP_REACTION=DONE）。
   assert.ok(events.includes('add:om_fail:DONE'));
+});
+
+test('length stopReason is treated as failure and adds ERROR reaction', async () => {
+  const { session, events } = setup({ reply: '', stopReason: 'length' });
+  session.submit(turn('om_len'));
+  await session.waitForIdle();
+
+  assert.ok(events.includes('reply'));
+  assert.ok(events.includes('add:om_len:ERROR'));
+  assert.ok(events.includes('removeId:om_len:rx_om_len'));
 });

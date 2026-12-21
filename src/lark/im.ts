@@ -10,6 +10,7 @@ import type {
   LarkReaction,
   LarkSentMessage,
 } from './types.js';
+import { errorMessage } from '../utils/async.js';
 import { Logger } from '../utils/log.js';
 
 interface RawMessageItem extends Record<string, unknown> {
@@ -201,6 +202,32 @@ export class LarkIm {
       method: 'DELETE',
       path: `/im/v1/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(reactionId)}`,
     });
+  }
+
+  /**
+   * 移除机器人自己的表情回复：优先用 addReaction 返回的 reaction_id 直接 DELETE，
+   * 只需要 im:message.reactions:write_only；没有 reaction_id 或按 id 删除失败时，
+   * 回退到 list + emoji 过滤删除（需要额外的 reactions:read 权限）。
+   */
+  async removeOwnReaction(
+    messageId: string,
+    emojiType: string,
+    reactionId?: string,
+  ): Promise<number> {
+    if (reactionId) {
+      try {
+        await this.removeReaction(messageId, reactionId);
+        return 1;
+      } catch (error) {
+        this.logger.warn('remove reaction by id failed, falling back to emoji', {
+          messageId,
+          reactionId,
+          error: errorMessage(error),
+        });
+      }
+    }
+    if (!emojiType) return 0;
+    return this.removeReactionByEmoji(messageId, emojiType);
   }
 
   /**

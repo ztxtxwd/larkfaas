@@ -1063,11 +1063,15 @@ export function createLarkTools(deps: ToolDeps): AgentTool<any>[] {
     execute: async (_toolCallId, raw) => sendMessageTool(deps, raw as Record<string, unknown>),
   };
 
+  const reactionExamples = ['THUMBSUP'];
+  if (deps.config.lark.doneReaction) reactionExamples.push(deps.config.lark.doneReaction);
+  reactionExamples.push('OnIt', 'OK', 'HEART', 'Fire');
+  const reactionExampleText = [...new Set(reactionExamples)].join('、');
   const addReaction: AgentTool<any> = {
     name: 'lark_add_reaction',
     label: '添加表情回复',
     description:
-      '给指定消息添加飞书表情回复，默认操作当前用户消息。emoji_type 使用飞书枚举（大小写敏感），如 THUMBSUP、DONE、OnIt、OK、HEART、Fire。',
+      `给指定消息添加飞书表情回复，默认操作当前用户消息。emoji_type 使用飞书枚举（大小写敏感），如 ${reactionExampleText}。`,
     parameters: {
       type: 'object',
       properties: {

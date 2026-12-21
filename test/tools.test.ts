@@ -549,3 +549,27 @@ test('lark_send_message sends image-only and text + image messages', async () =>
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('lark_add_reaction emoji examples follow done reaction config', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'larkfaas-tools-test-'));
+  try {
+    const deps = makeDeps({
+      dir,
+      input: ['text'],
+      downloadById: async () => ({ buffer: pngBytes(), contentType: 'image/png' }),
+    });
+    deps.config.lark.doneReaction = '';
+    const disabled = createLarkTools(deps).find((item) => item.name === 'lark_add_reaction');
+    assert.ok(disabled);
+    assert.doesNotMatch(disabled.description ?? '', /DONE/);
+    assert.match(disabled.description ?? '', /THUMBSUP/);
+
+    deps.config.lark.doneReaction = 'CHECK';
+    const custom = createLarkTools(deps).find((item) => item.name === 'lark_add_reaction');
+    assert.ok(custom);
+    assert.match(custom.description ?? '', /CHECK/);
+    assert.doesNotMatch(custom.description ?? '', /DONE/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

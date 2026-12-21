@@ -93,7 +93,9 @@ export interface LangfuseTracerOptions {
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 const SDK_NAME = 'larkfaas';
-const SDK_VERSION = '0.1.0';
+/** Langfuse 只把 scope.name 以 langfuse-sdk 开头的 span 当作 SDK span 解析（usage/cost 等）。 */
+const LANGFUSE_SCOPE_NAME = 'langfuse-sdk-larkfaas';
+const SDK_VERSION = '0.1.3';
 
 interface ObservationState {
   readonly spanId: string;
@@ -274,7 +276,7 @@ export class LangfuseTrace {
           },
           scopeSpans: [
             {
-              scope: { name: SDK_NAME, version: SDK_VERSION },
+              scope: { name: LANGFUSE_SCOPE_NAME, version: SDK_VERSION },
               spans,
             },
           ],
@@ -445,10 +447,12 @@ function observationAttributes(state: ObservationState, maxChars: number): OtlpA
       );
     }
     if (state.completionStartMs !== undefined) {
+      // Langfuse 3.88 直接 JSON.parse 这个属性；裸 ISO 字符串会让 TTFT 变成 null。
+      // 传 JSON 编码后的字符串（即带引号的 ISO），新版 Langfuse 同样兼容。
       attributes.push(
         attr(
           'langfuse.observation.completion_start_time',
-          new Date(state.completionStartMs).toISOString(),
+          JSON.stringify(new Date(state.completionStartMs).toISOString()),
         ),
       );
     }
